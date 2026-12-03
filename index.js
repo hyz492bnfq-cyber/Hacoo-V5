@@ -23,7 +23,7 @@ const { isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line'
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
 const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
-const { createSchedule, listSchedules, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
+const { createSchedule, createSchedules, listSchedules, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
 const { remember: rememberMemory, list: listMemory } = require('./lib/semantic-memory');
 const { inspectCandidate, stageCandidate } = require('./lib/deployment-manager');
 const { deployCandidate, rollbackDeployment, githubConfig } = require('./lib/fadehost-deployer');
@@ -94,6 +94,7 @@ const DEFAULTS = {
   manualPublications: [],
   manualPublicationHistory: [],
   manualPublicationTrash: [],
+  manualPublicationScheduled: [],
   affiliateOrders: [],
   widgetAccessToken: '',
   affiliateOrderEvents: [],
@@ -255,7 +256,7 @@ function normalizeData(saved) {
     'bannedWords', 'blockedPhrases', 'blockedDomains', 'allowedDomains', 'textReplacements',
     'history', 'duplicateHistory', 'deletions',
     'imageHashes', 'textSeen', 'albumSeen', 'pendingJobs', 'pendingAlbums', 'completedAlbums', 'pendingPhotoGroups',
-    'processedMessageIds', 'ownMessageIds', 'aiEvents', 'manualPublications', 'manualPublicationHistory', 'manualPublicationTrash',
+    'processedMessageIds', 'ownMessageIds', 'aiEvents', 'manualPublications', 'manualPublicationHistory', 'manualPublicationTrash', 'manualPublicationScheduled',
     'channelSyncQueue', 'channelSyncHistory', 'channelSyncSeen', 'channelSyncPendingAlbums', 'channelSyncConnections', 'channelSyncChats', 'channelSyncImports', 'channelSyncImportSeen', 'affiliateOrders', 'affiliateOrderEvents', 'affiliateForecastSnapshots'
   ]) {
     if (!Array.isArray(out[key])) out[key] = [];
@@ -2670,6 +2671,8 @@ function manualPublicationSummary(item) {
     group: item.group || '',
     productLinks: productLinks(item.text || ''),
     messageCount: item.messages?.length || 0,
+    scheduledAt: item.scheduledAt || null,
+    scheduleIds: Array.isArray(item.scheduleIds) ? item.scheduleIds : [],
     media: (item.messages || []).map(message => ({
       type: msgMediaType(message),
       fileId: message.photo?.at(-1)?.file_id || message.video?.file_id || message.document?.file_id || message.animation?.file_id || message.audio?.file_id || null
@@ -4323,8 +4326,79 @@ app.get('/api/manual-publications', (_req, res) => {
     enabled: Boolean(data.manualPublicationMode),
     pending: (data.manualPublications || []).map(manualPublicationSummary),
     history: (data.manualPublicationHistory || []).slice(-200).reverse().map(manualPublicationSummary),
-    trash: (data.manualPublicationTrash || []).slice(-200).reverse().map(manualPublicationSummary)
+    trash: (data.manualPublicationTrash || []).slice(-200).reverse().map(manualPublicationSummary),
+    scheduled: (data.manualPublicationScheduled || []).slice(-200).reverse().map(manualPublicationSummary)
   });
+});
+
+app.post('/api/manual-publications/queue-all', (req, res) => {
+  try {
+    const candidates = (data.manualPublications || []).filter(item => item.status === 'pending');
+    if (!candidates.length) return res.status(409).json({ error: 'Aucune publication éligible : seules les publications en attente peuvent être ajoutées à la file.' });
+    const registry = parseChannelRegistry();
+    if (!registry.ok) return res.status(400).json({ error: 'Registre des canaux invalide.' });
+    const target = String(req.body?.targetChannel || CHANNEL_ID);
+    if (!registry.channels.some(channel => channel.id === target && channel.enabled)) return res.status(400).json({ error: 'Le canal cible n’est pas activé dans le registre de canaux.' });
+    const existingSchedules = listSchedules(__dirname).filter(row => ['scheduled', 'sending', 'uncertain'].includes(row.status));
+    const latestExistingAt = Math.max(0, ...existingSchedules.map(row => Date.parse(row.scheduledAt) || 0));
+    const firstAt = Math.max(Date.now() + 2 * 60 * 1000, latestExistingAt ? latestExistingAt + 5 * 60 * 1000 : 0);
+    const existingSourceIds = new Map(existingSchedules.filter(row => row.sourceManualId).map(row => [String(row.sourceManualId), row]));
+    const inputs = [], skipped = [], eligibleHashes = [...(data.publishedHashes || [])];
+    let nextAt = firstAt;
+    for (const item of candidates) {
+      const alreadyScheduled = existingSourceIds.get(String(item.id));
+      if (alreadyScheduled) {
+        item.status = 'scheduled'; item.scheduledAt = alreadyScheduled.scheduledAt; item.scheduleIds = [alreadyScheduled.id];
+        item.scheduledAtQueue = item.scheduledAtQueue || new Date().toISOString();
+        data.manualPublicationScheduled.push(item);
+        data.manualPublications = data.manualPublications.filter(entry => entry.id !== item.id);
+        continue;
+      }
+      const messages = [...(item.messages || [])].sort((a, b) => Number(a.message_id || 0) - Number(b.message_id || 0));
+      const isMedia = messages.some(message => message.photo || message.video || message.document || message.animation || message.audio || message.voice || message.sticker);
+      const preserveCaptions = !item.edited && supportsTelegramMediaGroup(messages) && messages.some(message => String(message.caption || '').trim());
+      const text = preserveCaptions ? String(item.text || '').trim() : formatPostText(item.text || '', isMedia ? 1024 : 4096).trim();
+      if (!text) { skipped.push({ id: item.id, reason: 'Publication sans texte exploitable.' }); continue; }
+      if (isMedia && text.length > 1024) { skipped.push({ id: item.id, reason: 'La légende dépasse la limite Telegram de 1 024 caractères.' }); continue; }
+      const qc = inspectPublication({ text }, { bannedWords: data.bannedWords, blockedPhrases: data.blockedPhrases, recentHashes: eligibleHashes });
+      if (!qc.ok) { skipped.push({ id: item.id, reason: qc.errors.join(' ') }); continue; }
+      eligibleHashes.push(qc.contentHash);
+      const media = [];
+      for (const message of messages) {
+        let type = null, fileId = '';
+        if (message.photo?.length) { type = 'photo'; fileId = message.photo.at(-1).file_id; }
+        else if (message.video?.file_id) { type = 'video'; fileId = message.video.file_id; }
+        else if (message.document?.file_id) { type = 'document'; fileId = message.document.file_id; }
+        else if (message.animation?.file_id) { type = 'animation'; fileId = message.animation.file_id; }
+        else if (message.audio?.file_id) { type = 'audio'; fileId = message.audio.file_id; }
+        else if (message.voice?.file_id) { type = 'voice'; fileId = message.voice.file_id; }
+        else if (message.sticker?.file_id) { type = 'sticker'; fileId = message.sticker.file_id; }
+        if (type && fileId) media.push({ type, fileId, caption: String(message.caption || '').slice(0, 1024) });
+      }
+      inputs.push({ text, media, sourceManualId: item.id, targetChannel: target, scheduledAt: new Date(nextAt).toISOString() });
+      nextAt += 5 * 60 * 1000;
+    }
+    if (!inputs.length) {
+      if (data.manualPublicationScheduled.length) saveNow();
+      return res.status(409).json({ error: 'Aucune nouvelle publication n’a pu être programmée.', skipped });
+    }
+    const created = createSchedules(__dirname, inputs, { defaultChannel: target, bannedWords: data.bannedWords, blockedPhrases: data.blockedPhrases, recentHashes: data.publishedHashes || [] });
+    const createdBySource = new Map(created.map(row => [String(row.sourceManualId), row]));
+    const moved = [];
+    data.manualPublications = data.manualPublications.filter(item => {
+      const schedule = createdBySource.get(String(item.id));
+      if (!schedule) return true;
+      item.status = 'scheduled'; item.scheduledAt = schedule.scheduledAt; item.scheduleIds = [schedule.id]; item.scheduledAtQueue = new Date().toISOString();
+      moved.push(item);
+      return false;
+    });
+    data.manualPublicationScheduled.push(...moved);
+    data.manualPublicationScheduled = data.manualPublicationScheduled.slice(-MAX_HISTORY);
+    saveNow();
+    res.status(201).json({ ok: true, queued: created.length, skipped, firstScheduledAt: created[0]?.scheduledAt || null, lastScheduledAt: created.at(-1)?.scheduledAt || null, message: `${created.length} publication(s) ajoutée(s) à la file programmée. Aucun envoi immédiat.` });
+  } catch (error) {
+    res.status(400).json({ error: String(error?.message || error).slice(0, 400) });
+  }
 });
 
 app.get('/api/manual-publications/:id/media/:index', async (req, res) => {
@@ -4586,6 +4660,7 @@ app.get('/api/state', (_req, res) => {
       manualPublications: undefined,
       manualPublicationHistory: undefined,
       manualPublicationTrash: undefined,
+      manualPublicationScheduled: undefined,
       channelSyncResenderSession: undefined,
     },
 
