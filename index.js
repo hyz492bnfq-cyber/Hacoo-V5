@@ -4339,18 +4339,26 @@ app.post('/api/manual-publications/queue-all', (req, res) => {
     if (!registry.ok) return res.status(400).json({ error: 'Registre des canaux invalide.' });
     const target = String(req.body?.targetChannel || CHANNEL_ID);
     if (!registry.channels.some(channel => channel.id === target && channel.enabled)) return res.status(400).json({ error: 'Le canal cible n’est pas activé dans le registre de canaux.' });
-    const existingSchedules = listSchedules(__dirname).filter(row => ['scheduled', 'sending', 'uncertain'].includes(row.status));
+    const allSchedules = listSchedules(__dirname);
+    const existingSchedules = allSchedules.filter(row => ['scheduled', 'sending', 'uncertain'].includes(row.status));
     const latestExistingAt = Math.max(0, ...existingSchedules.map(row => Date.parse(row.scheduledAt) || 0));
     const firstAt = Math.max(Date.now() + 2 * 60 * 1000, latestExistingAt ? latestExistingAt + 5 * 60 * 1000 : 0);
-    const existingSourceIds = new Map(existingSchedules.filter(row => row.sourceManualId).map(row => [String(row.sourceManualId), row]));
+    const existingSourceIds = new Map(allSchedules.filter(row => row.sourceManualId && row.status !== 'cancelled').map(row => [String(row.sourceManualId), row]));
     const inputs = [], skipped = [], eligibleHashes = [...(data.publishedHashes || [])];
     let nextAt = firstAt;
     for (const item of candidates) {
       const alreadyScheduled = existingSourceIds.get(String(item.id));
       if (alreadyScheduled) {
-        item.status = 'scheduled'; item.scheduledAt = alreadyScheduled.scheduledAt; item.scheduleIds = [alreadyScheduled.id];
-        item.scheduledAtQueue = item.scheduledAtQueue || new Date().toISOString();
-        data.manualPublicationScheduled.push(item);
+        if (alreadyScheduled.status === 'sent') {
+          item.status = 'published'; item.publishedAt = alreadyScheduled.sentAt || new Date().toISOString();
+          item.sentMessageIds = alreadyScheduled.sentMessageIds || [];
+          data.manualPublicationHistory.push(item);
+          data.manualPublicationHistory = data.manualPublicationHistory.slice(-MAX_HISTORY);
+        } else {
+          item.status = 'scheduled'; item.scheduledAt = alreadyScheduled.scheduledAt; item.scheduleIds = [alreadyScheduled.id];
+          item.scheduledAtQueue = item.scheduledAtQueue || new Date().toISOString();
+          data.manualPublicationScheduled.push(item);
+        }
         data.manualPublications = data.manualPublications.filter(entry => entry.id !== item.id);
         continue;
       }
