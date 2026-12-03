@@ -743,6 +743,7 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
     <div class="row between wrap"><h3>Publications en attente <span class="pcount" id="manualPendingCount">0</span></h3><div class="manual-actions"><button class="btn sm primary" id="queueAllManual" type="button">Tout publier dans la file d’attente</button><button class="btn sm" id="selectAllManual" type="button">Tout sélectionner</button><button class="btn sm" id="clearManualSelection" type="button">Désélectionner</button><button class="btn sm" id="refreshManual" type="button"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button></div></div><div class="row between wrap" id="manualBulkBar" hidden><span class="small muted" id="manualSelectedCount">0 sélectionnée(s)</span><button class="btn sm danger" id="deleteSelectedManual" type="button">Supprimer la sélection</button></div>
     <div id="manualPendingList" class="list cols2"></div>
     <div class="set-title">Ajoutées à la file programmée</div>
+    <div id="manualQueueStatus" class="small muted" role="status" aria-live="polite"></div>
     <div id="manualScheduledList" class="list cols2"></div>
     <div class="set-title">Corbeille</div>
     <div id="manualTrashList" class="list cols2"></div>
@@ -1020,6 +1021,16 @@ function renderManual(){
  $('#manualModeHint').textContent=S.state?.settings?.manualPublicationMode?'Mode actif : les nouvelles publications entrantes sont sauvegardées avant suppression du canal.':'Mode désactivé : le bot conserve son fonctionnement automatique habituel.';
  $('#manualPendingCount').textContent=nf(manualItems.length);
  $('#queueAllManual').disabled=!manualItems.some(item=>item.status==='pending');
+ const dispatcher=S.manualDispatcher||{};
+ $('#manualQueueStatus').textContent=dispatcher.paused
+  ? '⏸️ File suspendue : le bot est en pause. Utilise « Reprendre » pour autoriser les envois programmés.'
+  : !dispatcher.botEnabled
+   ? 'La surveillance automatique est désactivée, mais la file programmée continue de fonctionner.'
+   : dispatcher.scheduled
+    ? `File active · ${nf(dispatcher.scheduled)} publication(s) programmée(s)${dispatcher.nextScheduledAt?' · prochaine : '+fdate(dispatcher.nextScheduledAt):''}`
+    : dispatcher.blocked||dispatcher.uncertain
+     ? `Attention : ${nf(dispatcher.blocked)} bloquée(s), ${nf(dispatcher.uncertain)} à vérifier. Consulte le détail de chaque publication.`
+     : 'File active · aucune publication en attente d’envoi.';
  $('#manualKpiPending').textContent=nf(manualItems.filter(x=>['pending','delete_failed','saving'].includes(x.status)).length);
  $('#manualKpiPublished').textContent=nf(manualHistory.length);
  $('#manualKpiFailed').textContent=nf(manualItems.filter(x=>x.status==='failed'||x.status==='delete_failed'||x.status==='uncertain').length);
@@ -1036,13 +1047,13 @@ function renderManual(){
   <button class="btn primary manual-publish" data-manual-action="publish" ${['publishing','uncertain','delete_failed'].includes(x.status)?'disabled':''}>Publier</button>
   <div class="manual-actions"><button class="btn sm" data-manual-action="edit">Modifier</button><button class="btn sm danger" data-manual-action="delete">Corbeille</button>${x.status==='delete_failed'?'<button class="btn sm" data-manual-action="retry-delete">Réessayer suppression</button>':''}${x.status==='uncertain'?'<button class="btn sm" data-manual-action="confirm-sent">Confirmé publié</button><button class="btn sm" data-manual-action="confirm-not-sent">Non publié : réactiver</button>':''}</div>
  </article>`).join(''):'<div class="empty">Aucune publication en attente. Active le mode manuel pour intercepter les prochaines publications.</div>';
- $('#manualScheduledList').innerHTML=manualScheduled.length?manualScheduled.map(x=>`<article class="manual-card"><div class="row between"><b>${esc(x.group||'Publication programmée')}</b><span class="manual-status">${esc(({scheduled:'Programmée',sending:'Envoi en cours',sent:'Envoyée',uncertain:'À vérifier',blocked:'Bloquée',cancelled:'Annulée'}[x.scheduleStatus]||'Ajoutée à la file'))}</span></div><div class="manual-meta"><span>Prévue : ${esc(fdate(x.scheduledAt))}</span><span>${nf(x.messageCount)} élément(s)</span><span>${nf((x.media||[]).filter(m=>m.fileId).length)} média(s)</span></div><div class="manual-text">${esc(x.text||'Publication sans texte')}</div></article>`).join(''):'<div class="empty">Aucune publication ajoutée à la file programmée.</div>';
+ $('#manualScheduledList').innerHTML=manualScheduled.length?manualScheduled.map(x=>`<article class="manual-card"><div class="row between"><b>${esc(x.group||'Publication programmée')}</b><span class="manual-status">${esc(({scheduled:'Programmée',sending:'Envoi en cours',sent:'Envoyée',uncertain:'À vérifier',blocked:'Bloquée',cancelled:'Annulée'}[x.scheduleStatus]||'Ajoutée à la file'))}</span></div><div class="manual-meta"><span>Prévue : ${esc(fdate(x.scheduledAt))}</span><span>${nf(x.messageCount)} élément(s)</span><span>${nf((x.media||[]).filter(m=>m.fileId).length)} média(s)</span></div><div class="manual-text">${esc(x.text||'Publication sans texte')}</div>${x.scheduleError?`<p class="small" style="color:var(--danger)">Erreur : ${esc(x.scheduleError)}</p>`:''}</article>`).join(''):'<div class="empty">Aucune publication ajoutée à la file programmée.</div>';
  $('#manualTrashList').innerHTML=manualTrash.length?manualTrash.map(x=>`<article class="manual-card"><div class="row between"><b>${esc(x.group||'Publication supprimée')}</b><span class="manual-status">Corbeille</span></div><div class="manual-text">${esc(x.text||'Publication sans texte')}</div><div class="manual-actions"><button class="btn sm" data-manual-restore="${esc(x.id)}">Restaurer dans la file</button></div></article>`).join(''):'<div class="empty">La corbeille est vide.</div>';
  $('#manualHistoryList').innerHTML=manualHistory.length?manualHistory.map(x=>`<article class="manual-card"><div class="row between"><b>Publication envoyée</b><span class="manual-status">Publiée</span></div><div class="manual-meta"><span>${esc(fdate(x.publishedAt||x.receivedAt))}</span><span>${nf(x.messageCount)} élément(s)</span></div><div class="manual-text">${esc(x.text||'Publication sans texte')}</div></article>`).join(''):'<div class="empty">Aucune publication manuelle envoyée pour le moment.</div>';
  restoreManualPosition();
 }
 async function loadManual(){
- try{const r=await api('/api/manual-publications');manualItems=r.pending||[];manualHistory=r.history||[];manualTrash=r.trash||[];manualScheduled=r.scheduled||[];renderManual();}
+ try{const r=await api('/api/manual-publications');manualItems=r.pending||[];manualHistory=r.history||[];manualTrash=r.trash||[];manualScheduled=r.scheduled||[];S.manualDispatcher=r.dispatcher||{};renderManual();}
  catch(e){$('#manualPendingList').innerHTML=`<div class="empty">${esc(e.message)}</div>`;}
 }
 function openManualEditor(item){
