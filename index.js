@@ -4322,16 +4322,28 @@ app.post('/api/assistant/apply', (req, res) => {
 
 
 app.get('/api/manual-publications', (_req, res) => {
-  const scheduleById = new Map(listSchedules(__dirname).map(row => [row.id, row]));
+  const scheduleRows = listSchedules(__dirname);
+  const scheduleById = new Map(scheduleRows.map(row => [row.id, row]));
+  const nextSchedule = scheduleRows.filter(row => row.status === 'scheduled').sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))[0] || null;
   res.json({
     enabled: Boolean(data.manualPublicationMode),
+    dispatcher: {
+      active: !data.botPaused,
+      paused: Boolean(data.botPaused),
+      botEnabled: data.enabled !== false,
+      scheduled: scheduleRows.filter(row => row.status === 'scheduled').length,
+      blocked: scheduleRows.filter(row => row.status === 'blocked').length,
+      uncertain: scheduleRows.filter(row => row.status === 'uncertain').length,
+      nextScheduledAt: nextSchedule?.scheduledAt || null,
+      nextError: scheduleRows.find(row => ['blocked', 'uncertain'].includes(row.status))?.lastError || null
+    },
     pending: (data.manualPublications || []).map(manualPublicationSummary),
     history: (data.manualPublicationHistory || []).slice(-200).reverse().map(manualPublicationSummary),
     trash: (data.manualPublicationTrash || []).slice(-200).reverse().map(manualPublicationSummary),
     scheduled: (data.manualPublicationScheduled || []).slice(-200).reverse().map(item => {
       const summary = manualPublicationSummary(item);
       const schedule = summary.scheduleIds.map(id => scheduleById.get(id)).find(Boolean);
-      return { ...summary, scheduleStatus: schedule?.status || item.status };
+      return { ...summary, scheduleStatus: schedule?.status || item.status, scheduleError: schedule?.lastError || null };
     })
   });
 });
@@ -5215,7 +5227,9 @@ setInterval(async () => {
   try {
     const registry = parseChannelRegistry();
     const allowedChannels = registry.ok ? registry.channels.filter(c => c.enabled).map(c => c.id) : [];
-    if (data.enabled && !data.botPaused) {
+    // La file programmée est indépendante de l'activation du filtrage automatique.
+    // Seule la pause explicite du bot (notamment après une purge) suspend les envois.
+    if (!data.botPaused) {
       const scheduleResult = await processDueSchedules({ rootDir: __dirname, bot, data, allowedChannels, notifyAdmin });
       if (scheduleResult.changed) saveNow();
     }
