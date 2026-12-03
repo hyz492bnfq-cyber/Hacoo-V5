@@ -4322,6 +4322,7 @@ app.post('/api/assistant/apply', (req, res) => {
 
 
 app.get('/api/manual-publications', (_req, res) => {
+  const scheduleById = new Map(listSchedules(__dirname).map(row => [row.id, row]));
   res.json({
     enabled: Boolean(data.manualPublicationMode),
     pending: (data.manualPublications || []).map(manualPublicationSummary),
@@ -4329,7 +4330,7 @@ app.get('/api/manual-publications', (_req, res) => {
     trash: (data.manualPublicationTrash || []).slice(-200).reverse().map(manualPublicationSummary),
     scheduled: (data.manualPublicationScheduled || []).slice(-200).reverse().map(item => {
       const summary = manualPublicationSummary(item);
-      const schedule = summary.scheduleIds.map(id => listSchedules(__dirname).find(row => row.id === id)).find(Boolean);
+      const schedule = summary.scheduleIds.map(id => scheduleById.get(id)).find(Boolean);
       return { ...summary, scheduleStatus: schedule?.status || item.status };
     })
   });
