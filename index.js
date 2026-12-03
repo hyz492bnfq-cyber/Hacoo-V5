@@ -4327,7 +4327,11 @@ app.get('/api/manual-publications', (_req, res) => {
     pending: (data.manualPublications || []).map(manualPublicationSummary),
     history: (data.manualPublicationHistory || []).slice(-200).reverse().map(manualPublicationSummary),
     trash: (data.manualPublicationTrash || []).slice(-200).reverse().map(manualPublicationSummary),
-    scheduled: (data.manualPublicationScheduled || []).slice(-200).reverse().map(manualPublicationSummary)
+    scheduled: (data.manualPublicationScheduled || []).slice(-200).reverse().map(item => {
+      const summary = manualPublicationSummary(item);
+      const schedule = summary.scheduleIds.map(id => listSchedules(__dirname).find(row => row.id === id)).find(Boolean);
+      return { ...summary, scheduleStatus: schedule?.status || item.status };
+    })
   });
 });
 
