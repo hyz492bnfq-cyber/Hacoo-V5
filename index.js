@@ -19,7 +19,7 @@ const publicationVault = require('./lib/publication-vault');
 const { inspectPublication } = require('./lib/prepublication');
 const { normalizeReplacements, applyTextReplacements } = require('./lib/text-replacements');
 const { cleanPresentationLine, removeRepeatedPublicationLines, hasAffiliateDisclosure, hasPublicationLink, hasSubstantivePublicationText, removeAffiliateDisclosureLines } = require('./lib/presentation-cleaner');
-const { isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line');
+const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line');
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
 const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
@@ -868,6 +868,10 @@ function formatPostText(text, maxLength = 4096, entities = []) {
    const output=[];
    for(let i=0;i<lines.length;i++){
     const line=lines[i],trimmed=line.trim();
+    if(isPromoPlaceholderLine(trimmed)){
+     if(couponLine&&!couponInserted){output.push(couponLine);couponInserted=true;}
+     continue;
+    }
     if(isExistingPromoLine(trimmed)){
      const preservedCoupon=cleanPresentationLine(line,{edgesOnly:true});
      if(preservedCoupon)output.push(preservedCoupon);
