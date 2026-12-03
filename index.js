@@ -4345,10 +4345,11 @@ app.post('/api/manual-publications/queue-all', (req, res) => {
     const firstAt = Math.max(Date.now() + 2 * 60 * 1000, latestExistingAt ? latestExistingAt + 5 * 60 * 1000 : 0);
     const existingSourceIds = new Map(allSchedules.filter(row => row.sourceManualId && row.status !== 'cancelled').map(row => [String(row.sourceManualId), row]));
     const inputs = [], skipped = [], eligibleHashes = [...(data.publishedHashes || [])];
-    let nextAt = firstAt;
+    let nextAt = firstAt, recoveredExisting = false;
     for (const item of candidates) {
       const alreadyScheduled = existingSourceIds.get(String(item.id));
       if (alreadyScheduled) {
+        recoveredExisting = true;
         if (alreadyScheduled.status === 'sent') {
           item.status = 'published'; item.publishedAt = alreadyScheduled.sentAt || new Date().toISOString();
           item.sentMessageIds = alreadyScheduled.sentMessageIds || [];
@@ -4387,7 +4388,7 @@ app.post('/api/manual-publications/queue-all', (req, res) => {
       nextAt += 5 * 60 * 1000;
     }
     if (!inputs.length) {
-      if (data.manualPublicationScheduled.length) saveNow();
+      if (recoveredExisting) saveNow();
       return res.status(409).json({ error: 'Aucune nouvelle publication n’a pu être programmée.', skipped });
     }
     const created = createSchedules(__dirname, inputs, { defaultChannel: target, bannedWords: data.bannedWords, blockedPhrases: data.blockedPhrases, recentHashes: data.publishedHashes || [] });
