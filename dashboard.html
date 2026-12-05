@@ -2212,8 +2212,53 @@ function getWalletWithdrawals(){
  return items.filter(item=>item&&Number.isFinite(Number(item.amountCents))&&Number(item.amountCents)>0);
 }
 function walletUsd(cents){
- return (Number(cents||0)/100).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2})+' 
-
+ return (Number(cents||0)/100).toLocaleString('fr-FR',{minimumFractionDigits:2,maximumFractionDigits:2})+' $';
+}
+function renderWalletWithdrawalHistory(items,totalCents){
+ const total=$('#wlWithdrawnTotal'),history=$('#wlWithdrawalHistory');
+ if(total)total.textContent='−'+walletUsd(totalCents);
+ if(!history)return;
+ const sorted=[...items].sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));
+ history.innerHTML=sorted.length?sorted.map(item=>{
+  const date=new Date(item.at||Date.now());
+  const dateLabel=Number.isNaN(date.getTime())?'Date inconnue':date.toLocaleString('fr-FR',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  return '<div class="row between" style="gap:8px;padding:8px 9px;border:1px solid var(--line);border-radius:9px;background:rgba(255,255,255,.025)"><div style="min-width:0"><strong style="display:block;font-size:13px;color:#fca5a5">−'+walletUsd(item.amountCents)+'</strong><span class="tiny muted">'+esc(item.label||'Retrait')+' · '+esc(dateLabel)+'</span></div><button class="iconbtn" type="button" data-wl-delete-withdrawal="'+esc(item.id)+'" aria-label="Supprimer ce retrait" title="Supprimer ce retrait" style="width:32px;height:32px;color:#fca5a5;border-color:rgba(248,113,113,.25)"><svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>';
+ }).join(''):'<div class="small muted">Aucun retrait enregistré.</div>';
+}
+(function(){
+ const w=$('#wallet');
+ if(w&&store('m2.wlHide'))w.classList.add('hide');
+ const b=$('#wlEye');
+ if(b)b.addEventListener('click',()=>{w.classList.toggle('hide');store('m2.wlHide',w.classList.contains('hide'));});
+ getWalletWithdrawals();
+ const input=$('#wlWithdrawnUsd'),add=$('#wlAddWithdrawal');
+ const addWithdrawal=()=>{
+  const value=Number(input?.value);
+  if(!Number.isFinite(value)||value<=0){toast('Indique un montant de retrait supérieur à 0 $.','bad');return;}
+  const amountCents=Math.round(value*100);
+  if(amountCents<=0){toast('Le montant doit être supérieur à 0 $.','bad');return;}
+  const items=getWalletWithdrawals();
+  items.push({id:'withdrawal-'+Date.now()+'-'+Math.random().toString(36).slice(2,8),amountCents,at:new Date().toISOString(),label:'Retrait'});
+  store('m2.wlWithdrawals',items);
+  if(input)input.value='';
+  renderWallet();
+  toast('Retrait de −'+walletUsd(amountCents)+' ajouté.','ok');
+ };
+ if(add)add.addEventListener('click',addWithdrawal);
+ if(input)input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();addWithdrawal();}});
+ const history=$('#wlWithdrawalHistory');
+ if(history)history.addEventListener('click',event=>{
+  const button=event.target.closest('[data-wl-delete-withdrawal]');
+  if(!button)return;
+  const id=button.dataset.wlDeleteWithdrawal;
+  const items=getWalletWithdrawals();
+  const next=items.filter(item=>String(item.id)!==String(id));
+  if(next.length===items.length)return;
+  store('m2.wlWithdrawals',next);
+  renderWallet();
+  toast('Retrait supprimé et total recalculé.','ok');
+ });
+})();
 $('#affPeriod').addEventListener('click',e=>{
  const b=e.target.closest('[data-aff-period]');if(!b)return;
  affPeriod=b.dataset.affPeriod;store('m2.affPeriod',affPeriod);
