@@ -2184,11 +2184,13 @@ function renderWallet(){
  const comm=o=>Number(o.totalCommissionAmount||0);
  const sum=a=>a.reduce((s,o)=>s+comm(o),0);
  const grossTotal=sum(ok);
- setNum($('#wlTotal'),Math.max(0,grossTotal-withdrawnUsdCents),affiliateMoney);
+ // Les retraits diminuent uniquement le montant déjà livré, jamais le total brut ni les commissions en attente.
+ const deliveredGross=sum(ok.filter(o=>normalizedStatus(o)==='Delivered'));
+ setNum($('#wlTotal'),grossTotal,affiliateMoney);
  renderWalletWithdrawalHistory(withdrawals,withdrawnUsdCents);
  const withdrawnEur=$('#wlWithdrawnEur');
  if(withdrawnEur)withdrawnEur.textContent='Équivalent : '+affiliateMoney(withdrawnUsdCents);
- setNum($('#wlDelivered'),sum(ok.filter(o=>normalizedStatus(o)==='Delivered')),affiliateMoney);
+ setNum($('#wlDelivered'),Math.max(0,deliveredGross-withdrawnUsdCents),affiliateMoney);
  // Seule la ligne « En attente » utilise les montants réels Actual Commission + Actual Subsidy.
  setNum($('#wlPending'),ok.filter(o=>normalizedStatus(o)==='Pending').reduce((s,o)=>s+actualPending(o),0),affiliateMoney);
  const dayKey=ms=>new Date(ms).toLocaleDateString('sv-SE',{timeZone:PARIS}),t=dayKey(Date.now()).split('-').map(Number),keys=[];
