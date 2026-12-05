@@ -564,11 +564,16 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
      </div>
      <div class="wl-body">
       <div>
-       <div class="wl-label">Commissions estimées · hors commandes annulées</div>
+       <div class="wl-label">Commissions estimées restantes · après retraits</div>
        <div class="wl-amount wl-sens" id="wlTotal">—</div>
        <div class="wl-split">
         <span class="wl-chip" style="--c:#34d399"><i></i>Livrées <b class="wl-sens" id="wlDelivered">—</b></span>
         <span class="wl-chip" style="--c:#fb923c"><i></i>En attente <b class="wl-sens" id="wlPending">—</b></span>
+       </div>
+       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px">
+        <label for="wlWithdrawnUsd" style="font-size:12px;color:var(--muted)">Déjà retiré (USD)</label>
+        <input id="wlWithdrawnUsd" type="number" min="0" step="0.01" inputmode="decimal" style="width:112px;max-width:42%;padding:7px 9px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-size:13px" value="110">
+        <span id="wlWithdrawnEur" style="font-size:12px;color:var(--muted)">Déduit : —</span>
        </div>
       </div>
       <div>
@@ -2162,10 +2167,14 @@ function renderWallet(){
  if(affiliateError||!affiliateLoaded){ids.forEach(i=>{const e=$('#'+i);if(e){delete e.dataset.v;e.textContent='—';}});['wlTn','wl7n','wl30n'].forEach(i=>$('#'+i).textContent='');['wlTd','wl7d','wl30d'].forEach(i=>$('#'+i).innerHTML='');$('#wlSpark').innerHTML='';return;}
  const ok=affiliateRows.filter(o=>!isCanceled(o));
  const actualPending=o=>Math.max(0,Number(o.actualCommission??o.signCommissionAmount??0)+Number(o.actualSubsidy??o.signSubsidyAmount??0));
- // Le total général et les graphiques restent sur les commissions estimées de toutes les commandes non annulées.
+ // Le montant saisi est stocké en cents USD, comme les commissions Hacoo.
+ const withdrawnUsdCents=Math.max(0,Math.round(Number(store('m2.wlWithdrawnUsdCents')??11000)||0));
  const comm=o=>Number(o.totalCommissionAmount||0);
  const sum=a=>a.reduce((s,o)=>s+comm(o),0);
- setNum($('#wlTotal'),sum(ok),affiliateMoney);
+ const grossTotal=sum(ok);
+ setNum($('#wlTotal'),Math.max(0,grossTotal-withdrawnUsdCents),affiliateMoney);
+ const withdrawnEur=$('#wlWithdrawnEur');
+ if(withdrawnEur)withdrawnEur.textContent='Déduit : '+affiliateMoney(withdrawnUsdCents);
  setNum($('#wlDelivered'),sum(ok.filter(o=>normalizedStatus(o)==='Delivered')),affiliateMoney);
  // Seule la ligne « En attente » utilise les montants réels Actual Commission + Actual Subsidy.
  setNum($('#wlPending'),ok.filter(o=>normalizedStatus(o)==='Pending').reduce((s,o)=>s+actualPending(o),0),affiliateMoney);
@@ -2181,7 +2190,25 @@ function renderWallet(){
  const line=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
  $('#wlSpark').innerHTML=`<defs><linearGradient id="wlg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e8c97a" stop-opacity=".38"/><stop offset="1" stop-color="#e8c97a" stop-opacity="0"/></linearGradient></defs><path d="${line} L${W} ${H} L0 ${H} Z" fill="url(#wlg)"/><path d="${line}" fill="none" stroke="#ecd089" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
 }
-(function(){const w=$('#wallet');if(w&&store('m2.wlHide'))w.classList.add('hide');const b=$('#wlEye');if(b)b.addEventListener('click',()=>{w.classList.toggle('hide');store('m2.wlHide',w.classList.contains('hide'));});})();
+(function(){
+ const w=$('#wallet');
+ if(w&&store('m2.wlHide'))w.classList.add('hide');
+ const b=$('#wlEye');
+ if(b)b.addEventListener('click',()=>{w.classList.toggle('hide');store('m2.wlHide',w.classList.contains('hide'));});
+ const input=$('#wlWithdrawnUsd');
+ if(input){
+  const saved=store('m2.wlWithdrawnUsdCents');
+  input.value=(Math.max(0,Math.round(Number(saved??11000)||0))/100).toFixed(2);
+  input.addEventListener('change',()=>{
+   const value=Number(input.value);
+   if(!Number.isFinite(value)||value<0){input.value='0.00';}
+   const cents=Math.max(0,Math.round(Number(input.value||0)*100));
+   store('m2.wlWithdrawnUsdCents',cents);
+   input.value=(cents/100).toFixed(2);
+   renderWallet();
+  });
+ }
+})();
 
 $('#affPeriod').addEventListener('click',e=>{
  const b=e.target.closest('[data-aff-period]');if(!b)return;
