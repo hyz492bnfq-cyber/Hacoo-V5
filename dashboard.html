@@ -457,6 +457,7 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
 .wl-chip{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:99px;background:rgba(255,255,255,.05);border:1px solid var(--line2);font-size:12.5px;color:var(--text2);white-space:nowrap}
 .wl-chip b{font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
 .wl-chip i{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.wl-chip-action{appearance:none;font:inherit;cursor:pointer;transition:border-color .18s,background .18s,transform .18s}.wl-chip-action:hover,.wl-chip-action[aria-expanded="true"]{background:rgba(52,211,153,.11);border-color:rgba(52,211,153,.38)}.wl-chip-action:active{transform:scale(.98)}.wl-chip-chevron{font-size:15px;line-height:1;color:var(--muted);transition:transform .18s}.wl-chip-action[aria-expanded="true"] .wl-chip-chevron{transform:rotate(180deg)}.wl-withdrawals-panel{display:grid;gap:10px;margin-top:10px;padding:12px;border:1px solid var(--line2);border-radius:14px;background:rgba(0,0,0,.22);animation:wlIn .2s ease both}
 .wl-spark{display:block;width:100%;height:76px;overflow:visible}
 .wl-spark-l{display:flex;justify-content:space-between;font-size:11px;color:var(--faint);margin-top:4px}
 .wl-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px}
@@ -567,10 +568,10 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
        <div class="wl-label">Commissions estimées restantes · après retraits</div>
        <div class="wl-amount wl-sens" id="wlTotal">—</div>
        <div class="wl-split">
-        <span class="wl-chip" style="--c:#34d399"><i></i>Livrées <b class="wl-sens" id="wlDelivered">—</b></span>
+        <button class="wl-chip wl-chip-action" id="wlDeliveredToggle" type="button" style="--c:#34d399" aria-expanded="false" aria-controls="wlWithdrawalsPanel"><i></i>Livrées <b class="wl-sens" id="wlDelivered">—</b><span class="wl-chip-chevron" aria-hidden="true">⌄</span></button>
         <span class="wl-chip" style="--c:#fb923c"><i></i>En attente <b class="wl-sens" id="wlPending">—</b></span>
        </div>
-       <div style="display:grid;gap:10px;margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:12px;background:rgba(0,0,0,.16)">
+       <div id="wlWithdrawalsPanel" class="wl-withdrawals-panel hidden" aria-label="Gestion des retraits">
         <div class="row between wrap" style="gap:8px">
          <div><div style="font-size:12px;color:var(--muted)">Total des retraits enregistrés</div><strong id="wlWithdrawnTotal" style="font-size:18px;color:#fca5a5">−110,00 $</strong></div>
          <span id="wlWithdrawnEur" style="font-size:12px;color:var(--muted)">Déduit : —</span>
@@ -2230,6 +2231,8 @@ function renderWalletWithdrawalHistory(items,totalCents){
  if(w&&store('m2.wlHide'))w.classList.add('hide');
  const b=$('#wlEye');
  if(b)b.addEventListener('click',()=>{w.classList.toggle('hide');store('m2.wlHide',w.classList.contains('hide'));});
+ const deliveredToggle=$('#wlDeliveredToggle'),withdrawalsPanel=$('#wlWithdrawalsPanel');
+ if(deliveredToggle&&withdrawalsPanel)deliveredToggle.addEventListener('click',()=>{const opening=withdrawalsPanel.classList.contains('hidden');withdrawalsPanel.classList.toggle('hidden',!opening);deliveredToggle.setAttribute('aria-expanded',String(opening));});
  getWalletWithdrawals();
  const input=$('#wlWithdrawnUsd'),add=$('#wlAddWithdrawal');
  const addWithdrawal=()=>{
