@@ -23,6 +23,7 @@ const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = re
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
 const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
+const { transformBoonbuyPublication, transformBoonbuyEntities } = require('./lib/boonbuy-affiliate-links');
 const { createSchedule, createSchedules, listSchedules, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
 const { remember: rememberMemory, list: listMemory } = require('./lib/semantic-memory');
 const { inspectCandidate, stageCandidate } = require('./lib/deployment-manager');
@@ -832,7 +833,7 @@ function cleanText(text, settings = data) {
 // aussi être enregistrées dans la file manuelle. Garder ce chemin unique évite
 // qu'un réglage actif (nettoyage, remplacement ou format) soit oublié.
 function transformPublicationText(text, maxLength = 4096, entities = [], settings = data) {
-  const original = String(text || '');
+  const original = transformBoonbuyPublication(String(text || ''), entities).text;
   const hasCleaning = settings.cleanHashtags || settings.cleanLinks || settings.cleanMentions || settings.cleanEmptyLines || settings.cleanEmojis;
   const hasReplacements = Array.isArray(settings.textReplacements) && settings.textReplacements.some(rule =>
     rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0
@@ -939,6 +940,15 @@ function publicationFooterEntities(text){
  const value=String(text||'');
  if(!data.formatFooterEnabled||data.formatFooterItalic===false||!footer||!value.endsWith(footer))return [];
  return [{type:'italic',offset:value.length-footer.length,length:footer.length}];
+}
+
+function publicationEntities(text, sourceEntities = []) {
+ const value = String(text || '');
+ const entities = transformBoonbuyEntities(value, sourceEntities);
+ for (const entity of publicationFooterEntities(value)) {
+  if (!entities.some(existing => existing?.type === entity.type && Number(existing.offset) === entity.offset && Number(existing.length) === entity.length)) entities.push(entity);
+ }
+ return entities;
 }
 
 function makeCaptionPayload(message) {
@@ -1982,14 +1992,14 @@ async function processMessages(ctx, messages, options = {}) {
               message.chat.id,
               message.message_id,
               changed,
-              { entities: publicationFooterEntities(changed) }
+              { entities: publicationEntities(changed, message.entities || message.caption_entities || []) }
             );
             message.text = changed;
           } else if (message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice) {
             await ctx.api.editMessageCaption(
               message.chat.id,
               message.message_id,
-              { caption: changed, caption_entities: publicationFooterEntities(changed) }
+              { caption: changed, caption_entities: publicationEntities(changed, message.caption_entities || message.entities || []) }
             );
             message.caption = changed;
             delete message.caption_entities;
@@ -2299,8 +2309,7 @@ async function regroupPhotos(group) {
   let entities = captionMessage.caption_entities || captionMessage.entities;
 
   finalCaption = transformPublicationText(caption, 1024, captionMessage.caption_entities || captionMessage.entities || []);
-  entities = publicationFooterEntities(finalCaption);
-  if (!entities.length && finalCaption === caption && caption === msgText(captionMessage)) entities = captionMessage.caption_entities || captionMessage.entities;
+  entities = publicationEntities(finalCaption, captionMessage.caption_entities || captionMessage.entities || []);
 
   const media = items.map(message => ({
     type: 'photo',
@@ -2314,7 +2323,7 @@ async function regroupPhotos(group) {
   if (finalCaption) {
     media[0].caption = finalCaption;
 
-    if (entities?.length && finalCaption === caption) {
+    if (entities?.length) {
       media[0].caption_entities = entities;
     }
   }
@@ -2822,8 +2831,7 @@ async function publishManualPublication(item) {
     const sentIds = [];
     const contextMedia = manualPhotoContextMedia(messages);
     const captionSource = messages.find(message => msgText(message).trim()) || messages[0];
-    const footerEntities = publicationFooterEntities(item.text || '');
-    const captionEntities = footerEntities.length ? footerEntities : (captionSource && item.text === msgText(captionSource) ? (captionSource.caption_entities || captionSource.entities) : undefined);
+    const captionEntities = publicationEntities(item.text || '', captionSource?.caption_entities || captionSource?.entities || []);
     if (supportsTelegramMediaGroup(messages) || (contextMedia && contextMedia.length >= 2)) {
       const albumMessages = contextMedia || messages;
       const captions = manualAlbumCaptions(albumMessages, {
@@ -2857,7 +2865,7 @@ async function publishManualPublication(item) {
         const m = sendMessages[index];
         const caption = index === 0 ? (item.text || '') : (m.caption || '');
         let sent;
-        const captionEntitiesForSend = index === 0 && publicationFooterEntities(caption).length ? publicationFooterEntities(caption) : (m.caption_entities || undefined);
+        const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || []) : (m.caption_entities || undefined);
         if (m.photo) sent = await bot.api.sendPhoto(CHANNEL_ID, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.video) sent = await bot.api.sendVideo(CHANNEL_ID, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.document) sent = await bot.api.sendDocument(CHANNEL_ID, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
@@ -2865,7 +2873,7 @@ async function publishManualPublication(item) {
         else if (m.audio) sent = await bot.api.sendAudio(CHANNEL_ID, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.voice) sent = await bot.api.sendVoice(CHANNEL_ID, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.sticker) sent = await bot.api.sendSticker(CHANNEL_ID, m.sticker.file_id);
-        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationFooterEntities(item.text || '').length ? publicationFooterEntities(item.text || '') : (m.entities || undefined), link_preview_options: { is_disabled: false } });
+        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationEntities(item.text || '', m.entities || []), link_preview_options: { is_disabled: false } });
         if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
       }
     }
