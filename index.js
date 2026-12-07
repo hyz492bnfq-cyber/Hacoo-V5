@@ -1,6 +1,7 @@
 'use strict';
 
 const { Bot, InlineKeyboard } = require('grammy');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const hacooAffiliate = require('./lib/hacoo-affiliate');
 const { buildForecast: buildAffiliateForecast } = require('./lib/affiliate-forecast');
 const express = require('express');
@@ -113,6 +114,9 @@ const DEFAULTS = {
   channelSyncHistory: [],
   channelSyncSeen: [],
   channelSyncPendingAlbums: [],
+
+  channelSettingsOverrides: {},
+  settingsTargetChannelIds: [],
 
   hashtags: false,
   dashLines: false,
@@ -282,6 +286,10 @@ function normalizeData(saved) {
   }
 
   if (!out.geminiModelState || typeof out.geminiModelState !== 'object' || Array.isArray(out.geminiModelState)) out.geminiModelState = {};
+  if (!out.channelSettingsOverrides || typeof out.channelSettingsOverrides !== 'object' || Array.isArray(out.channelSettingsOverrides)) out.channelSettingsOverrides = {};
+  out.channelSettingsOverrides = Object.fromEntries(Object.entries(out.channelSettingsOverrides).filter(([id, value]) => /^-?\\d{1,20}$/u.test(id) && value && typeof value === 'object' && !Array.isArray(value)).map(([id, value]) => [id, Object.fromEntries(Object.entries(value).filter(([key]) => ["hashtags","dashLines","blockLinks","blockMentions","blockForwarded","cleanHashtags","cleanLinks","cleanMentions","cleanEmptyLines","cleanEmojis","duplicates","duplicateMode","windowMinutes","similarityThreshold","duplicateImages","duplicateAlbums","detectSimilarText","detectModifiedImages","compareLinks","allowPhotos","allowVideos","allowDocuments","allowText","groupPhotos","hacooLinkReplacementEnabled","formatEnabled","formatTitlePrefix","formatTitleSuffix","formatCouponTemplate","formatPromoCode","formatLinkPrefix","formatFooterEnabled","formatFooterText","formatCouponLinkSpacing","formatFooterSpacing","formatFooterItalic","bannedWords","blockedPhrases","blockedDomains","allowedDomains","textReplacements"].includes(key)))]));
+  if (!Array.isArray(out.settingsTargetChannelIds)) out.settingsTargetChannelIds = [];
+  out.settingsTargetChannelIds = [...new Set(out.settingsTargetChannelIds.map(String).filter(id => /^-?\\d{1,20}$/u.test(id)))].slice(0, 100);
   // Reset one time the legacy rules so the upgraded feature starts from a clean configuration.
   if (Number(saved.hacooAutoAppendVersion || 0) < 2) out.hacooAutoAppendRules = [];
   else out.hacooAutoAppendRules = hacooAutoAppend.normalizeRules(out.hacooAutoAppendRules);
@@ -325,6 +333,27 @@ function normalizeData(saved) {
 }
 
 let data = loadData();
+const channelSettingsContext = new AsyncLocalStorage();
+function getSetting(key) {
+  const channelId = channelSettingsContext.getStore();
+  const override = channelId ? data.channelSettingsOverrides?.[channelId] : null;
+  return override && Object.prototype.hasOwnProperty.call(override, key) ? override[key] : data[key];
+}
+function selectedSettingsTargets() {
+  return [...new Set((data.settingsTargetChannelIds || []).map(String).filter(id => /^-?\\d{1,20}$/u.test(id)))].slice(0, 100);
+}
+function writeSetting(key, value) {
+  const targets = selectedSettingsTargets();
+  if (["hashtags","dashLines","blockLinks","blockMentions","blockForwarded","cleanHashtags","cleanLinks","cleanMentions","cleanEmptyLines","cleanEmojis","duplicates","duplicateMode","windowMinutes","similarityThreshold","duplicateImages","duplicateAlbums","detectSimilarText","detectModifiedImages","compareLinks","allowPhotos","allowVideos","allowDocuments","allowText","groupPhotos","hacooLinkReplacementEnabled","formatEnabled","formatTitlePrefix","formatTitleSuffix","formatCouponTemplate","formatPromoCode","formatLinkPrefix","formatFooterEnabled","formatFooterText","formatCouponLinkSpacing","formatFooterSpacing","formatFooterItalic","bannedWords","blockedPhrases","blockedDomains","allowedDomains","textReplacements"].includes(key) && targets.length) {
+    for (const id of targets) {
+      if (!data.channelSettingsOverrides[id] || typeof data.channelSettingsOverrides[id] !== 'object') data.channelSettingsOverrides[id] = {};
+      data.channelSettingsOverrides[id][key] = clone(value);
+    }
+    return;
+  }
+  data[key] = value;
+}
+
 for (const [key, label] of [['channelPurgeJob', 'Purge'], ['publicationVaultBackupJob', 'Sauvegarde'], ['publicationVaultRestoreJob', 'Restauration']]) {
   const job = data[key];
   if (job && ['queued', 'checking', 'backing_up', 'scanning', 'deleting', 'running', 'verifying'].includes(job.status)) {
@@ -4743,6 +4772,25 @@ app.get('/api/state', (_req, res) => {
   });
 });
 
+app.get('/api/settings/channels', (_req, res) => {
+  const registry = parseChannelRegistry();
+  const chats = [...new Map([...(data.channelSyncChats || []), ...(registry.channels || []).map(item => ({ id: item.id, name: item.name, type: 'channel' })), { id: CHANNEL_ID, name: 'Canal principal', type: 'channel' }].map(item => [String(item.id), item])).values()]
+    .filter(chat => /^-?\\d{1,20}$/u.test(String(chat.id)) && ['channel', 'supergroup', 'groupe', 'group'].includes(String(chat.type || '').toLowerCase()));
+  res.set('Cache-Control', 'no-store').json({ chats, selectedIds: selectedSettingsTargets() });
+});
+app.put('/api/settings/channels', (req, res) => {
+  const supplied = req.body?.channelIds;
+  if (!Array.isArray(supplied) || supplied.length > 100) return res.status(400).json({ error: 'Sélection de canaux invalide (maximum 100).' });
+  const ids = [...new Set(supplied.map(value => String(value).trim()))];
+  if (ids.some(id => !/^-?\\d{1,20}$/u.test(id))) return res.status(400).json({ error: 'Un identifiant de canal est invalide.' });
+  const registry = parseChannelRegistry();
+  const known = new Set([...(data.channelSyncChats || []).map(chat => String(chat.id)), ...(registry.channels || []).map(chat => String(chat.id)), String(CHANNEL_ID)]);
+  if (ids.some(id => !known.has(id))) return res.status(400).json({ error: 'Un canal sélectionné ne figure pas dans la liste Telegram. Actualise les canaux puis réessaie.' });
+  data.settingsTargetChannelIds = ids;
+  saveNow();
+  res.json({ ok: true, selectedIds: ids });
+});
+
 app.post('/api/settings', (req, res) => {
   const allowedBooleans = [
     'enabled',
@@ -4897,7 +4945,13 @@ app.post('/api/text-replacements', (req, res) => {
   const result = normalizeReplacements(req.body?.replacements);
   if (!result.ok) return res.status(400).json({ error: result.error });
 
-  data.textReplacements = result.replacements;
+  const targets = selectedSettingsTargets();
+  if (targets.length) {
+    for (const id of targets) {
+      if (!data.channelSettingsOverrides[id]) data.channelSettingsOverrides[id] = {};
+      data.channelSettingsOverrides[id].textReplacements = clone(result.replacements);
+    }
+  } else data.textReplacements = result.replacements;
   saveData();
   appendAudit(__dirname, {
     type: 'text_replacements_updated',
@@ -4905,7 +4959,7 @@ app.post('/api/text-replacements', (req, res) => {
     details: { count: result.replacements.length, enabled: result.replacements.filter(rule => rule.enabled).length }
   });
 
-  res.json({ ok: true, textReplacements: data.textReplacements });
+  res.json({ ok: true, textReplacements: targets.length ? result.replacements : data.textReplacements });
 });
 
 app.post('/api/undo/:id', async (req, res) => {
