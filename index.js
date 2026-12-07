@@ -2976,7 +2976,7 @@ async function restorePublicationVault(archiveId, destinationId, job) {
   return manifest;
 }
 function resenderConfigured() { return Number.isSafeInteger(TELEGRAM_API_ID) && TELEGRAM_API_ID > 0 && /^[a-f0-9]{32}$/iu.test(TELEGRAM_API_HASH); }
-async function activeResenderClient() { if (!resenderConfigured() || !data.channelSyncResenderSession) throw new Error('Configure TELEGRAM_API_ID, TELEGRAM_API_HASH puis connecte ton compte personnel.'); if (!resenderRuntime) resenderRuntime = createResenderClient({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH, session: data.channelSyncResenderSession }); if (!resenderRuntime.client.connected) await resenderRuntime.client.connect(); if (!await resenderRuntime.client.checkAuthorization()) throw new Error('Session personnelle expirée : reconnecte-toi.'); if (!resenderWatching) { watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => { await republishResender(resenderRuntime.client, connection.destinationChatId, messages, transformPublicationText); }, error => console.error('Resender:', String(error?.message || error))); resenderWatching = true; } return resenderRuntime.client; }
+async function activeResenderClient() { if (!resenderConfigured() || !data.channelSyncResenderSession) throw new Error('Configure TELEGRAM_API_ID, TELEGRAM_API_HASH puis connecte ton compte personnel.'); if (!resenderRuntime) resenderRuntime = createResenderClient({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH, session: data.channelSyncResenderSession }); if (!resenderRuntime.client.connected) await resenderRuntime.client.connect(); if (!await resenderRuntime.client.checkAuthorization()) throw new Error('Session personnelle expirée : reconnecte-toi.'); if (!resenderWatching) { watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => { await republishResender(resenderRuntime.client, connection.destinationChatId, messages); }, error => console.error('Resender:', String(error?.message || error))); resenderWatching = true; } return resenderRuntime.client; }
 
 async function executeChannelPurge(job) {
   if (channelPurgeRunning) return;
@@ -3056,7 +3056,7 @@ async function runChannelSyncImport(job) {
   if (!job || job.status !== 'queued') return;
   job.status = 'running'; job.startedAt = new Date().toISOString(); saveNow();
   try {
-    const result = await copyResenderRecent(await activeResenderClient(), job.sourceChatId, job.destinationChatId, job.count, data.channelSyncImportSeen || [], transformPublicationText);
+    const result = await copyResenderRecent(await activeResenderClient(), job.sourceChatId, job.destinationChatId, job.count, data.channelSyncImportSeen || []);
     data.channelSyncImportSeen = [...new Set([...(data.channelSyncImportSeen || []), ...(result.keys || [])])].slice(-10000); job.status = 'completed'; job.completedAt = new Date().toISOString(); job.copied = result.copied; job.publications = result.publications; job.error = null;
   } catch (error) {
     job.status = 'failed'; job.completedAt = new Date().toISOString(); job.error = String(error?.errorMessage || error?.message || error).slice(0, 300);
