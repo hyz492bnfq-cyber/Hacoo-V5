@@ -160,7 +160,7 @@ test('Resender préserve les hyperliens et la mise en forme dans les légendes f
     { id: 32, groupedId: 12n, message: 'Promo', entities: secondEntities, photo: true }
   ]);
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].caption, 'Titre Lien\\nPromo');
+  assert.equal(sent[0].caption, 'Titre Lien\nPromo');
   assert.deepEqual(sent[0].formattingEntities, [
     firstEntities[0],
     firstEntities[1],
