@@ -4709,6 +4709,8 @@ app.get('/api/state', (_req, res) => {
     daily: dailyStats(),
     settings: {
       ...data,
+      ...(selectedSettingsTargets().length ? (data.channelSettingsOverrides[selectedSettingsTargets()[0]] || {}) : {}),
+      channelSettingsOverrides: undefined,
       history: undefined,
       deletions: undefined,
       duplicateHistory: undefined,
@@ -4893,7 +4895,7 @@ app.post('/api/rules', (req, res) => {
     const valueToAdd = String(value || '').trim().slice(0, 200);
     if (!valueToAdd) return res.status(400).json({ error: 'Valeur vide' });
     const normalized = list.includes('Domains')
-      ? valueToAdd.toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0]
+      ? valueToAdd.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]
       : valueToAdd;
     for (const target of targets) {
       if (!target[list].some(item => String(item).toLowerCase() === normalized.toLowerCase())) target[list].push(normalized);
