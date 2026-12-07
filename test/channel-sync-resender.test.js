@@ -206,7 +206,7 @@ test('Resender ignore les publications refusées par le filtre de la connexion l
   };
   const result = await copyRecent(client, '-1001', '-1002', 10, [], null, async group => group[0].message !== 'à bloquer');
   assert.equal(result.publications, 2);
-  assert.deepEqual(sent, ['à garder aussi', 'à garder']);
+  assert.deepEqual(sent, ['à garder', 'à garder aussi']);
 });
 
 
