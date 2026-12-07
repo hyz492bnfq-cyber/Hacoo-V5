@@ -140,3 +140,42 @@ test('Resender refuse une légende consolidée trop longue avant tout envoi', as
   );
   assert.equal(sendCalls, 0);
 });
+
+test('Resender préserve les hyperliens et la mise en forme dans les légendes fusionnées d’un album', async () => {
+  const sent = [];
+  const firstEntities = [
+    { className: 'MessageEntityBold', offset: 0, length: 5 },
+    { className: 'MessageEntityTextUrl', offset: 6, length: 4, url: 'https://exemple.test/produit' }
+  ];
+  const secondEntities = [
+    { className: 'MessageEntityTextUrl', offset: 0, length: 6, url: 'https://exemple.test/promo' }
+  ];
+  const client = {
+    async getEntity(id) { return { id }; },
+    async downloadMedia(message) { return Buffer.from(String(message.id)); },
+    async sendFile(destination, value) { sent.push({ destination, ...value }); }
+  };
+  await republish(client, '-1002', [
+    { id: 31, groupedId: 12n, message: 'Titre Lien', entities: firstEntities, photo: true },
+    { id: 32, groupedId: 12n, message: 'Promo', entities: secondEntities, photo: true }
+  ]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].caption, 'Titre Lien\\nPromo');
+  assert.deepEqual(sent[0].formattingEntities, [
+    firstEntities[0],
+    firstEntities[1],
+    { ...secondEntities[0], offset: 'Titre Lien'.length + 1 }
+  ]);
+});
+
+test('Resender conserve les entités du message texte original sans transformation', async () => {
+  let sent;
+  const entities = [{ className: 'MessageEntityTextUrl', offset: 0, length: 4, url: 'https://exemple.test' }];
+  const client = {
+    async getEntity(id) { return { id }; },
+    async sendMessage(destination, value) { sent = value; }
+  };
+  await republish(client, '-1002', [{ id: 40, message: 'Voir', entities }]);
+  assert.equal(sent.message, 'Voir');
+  assert.deepEqual(sent.formattingEntities, entities);
+});
