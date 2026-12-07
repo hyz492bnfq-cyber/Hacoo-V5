@@ -1979,6 +1979,7 @@ async function processMessages(ctx, messages, options = {}) {
     data.cleanEmojis ||
     data.formatEnabled ||
     data.formatFooterEnabled ||
+    messages.some(message => /boonbuy\\.com/iu.test(msgText(message)) || (message.entities || message.caption_entities || []).some(entity => entity?.type === 'text_link' && /boonbuy\\.com/iu.test(String(entity.url || '')))) ||
     (Array.isArray(data.textReplacements) && data.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
   ) {
     for (const message of messages) {
