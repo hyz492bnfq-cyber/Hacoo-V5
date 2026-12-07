@@ -831,10 +831,12 @@ function cleanText(text, settings = data) {
 function transformPublicationText(text, maxLength = 4096, entities = [], settings = data) {
   const original = String(text || '');
   const hasCleaning = settings.cleanHashtags || settings.cleanLinks || settings.cleanMentions || settings.cleanEmptyLines || settings.cleanEmojis;
-  const cleanedText = hasCleaning ? cleanText(original, settings) : original;
   const hasReplacements = Array.isArray(settings.textReplacements) && settings.textReplacements.some(rule =>
     rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0
   );
+  const hasFormatting = settings.formatEnabled || settings.formatFooterEnabled;
+  if (!hasCleaning && !hasReplacements && !hasFormatting) return original;
+  const cleanedText = hasCleaning ? cleanText(original, settings) : original;
   const replacedText = hasReplacements ? applyTextReplacements(cleanedText, settings.textReplacements).text : cleanedText;
   return formatPostText(replacedText, maxLength, entities, settings);
 }
