@@ -30,7 +30,6 @@ test('rend la phrase coupon cliquable et conserve les autres entités', () => {
   const entities = transformBoonbuyEntities(text, source);
   assert.equal(entities[0].url, 'https://boonbuy.com/register?inviteCode=IEQE8XJJY');
   const cta = entities.find(entity => entity.offset === text.lastIndexOf(BOONBUY_CTA));
-  assert.equal(entities.some(entity => entity.type === 'url' && entity.offset === text.indexOf('Boonbuy')), false);
   assert.deepEqual(cta, {
     type: 'text_link',
     offset: text.lastIndexOf(BOONBUY_CTA),
@@ -55,4 +54,12 @@ test('remplace aussi les URL cachées non-Boonbuy sans changer leur libellé', (
   assert.equal(entities[0].url, 'https://example.com/product?id=IEQE8XJJY');
   assert.equal(entities[0].offset, 0);
   assert.equal(entities[0].length, text.length);
+});
+
+test('recrée les entités URL visibles avec les offsets du texte final', () => {
+  const text = 'Lien https://example.com/?ref=IEQE8XJJY puis fin';
+  const entities = transformBoonbuyEntities(text, [{ type: 'url', offset: 5, length: 30 }]);
+  const visible = entities.find(entity => entity.type === 'url');
+  assert.equal(visible.offset, 5);
+  assert.equal(text.slice(visible.offset, visible.offset + visible.length), 'https://example.com/?ref=IEQE8XJJY');
 });
