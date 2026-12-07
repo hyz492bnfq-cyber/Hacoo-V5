@@ -87,6 +87,8 @@ if (
   );
 }
 
+const CHANNEL_SYNC_RULE_KEYS = ["blockForwarded","allowText","allowPhotos","allowVideos","allowDocuments","hashtags","dashLines","blockLinks","blockMentions","bannedWords","blockedPhrases","blockedDomains","cleanHashtags","cleanLinks","cleanMentions","cleanEmptyLines","cleanEmojis","textReplacements","formatEnabled","formatFooterEnabled","hacooLinkReplacementEnabled"];
+
 const DEFAULTS = {
   enabled: true,
   botPaused: false,
@@ -684,73 +686,71 @@ function domainMatch(text, domain) {
   ).test(text);
 }
 
-function isAllowedDomain(text) {
-  return data.allowedDomains.some(domain =>
-    domainMatch(text, domain)
-  );
+function isAllowedDomain(text, settings = data) {
+  return (settings.allowedDomains || []).some(domain => domainMatch(text, domain));
 }
 
-function moderationReason(message) {
+function moderationReason(message, settings = data) {
   const text = msgText(message);
   const lower = text.toLowerCase();
   const type = msgMediaType(message);
 
-  if (data.blockForwarded && message.forward_origin) {
+  if (settings.blockForwarded && message.forward_origin) {
     return 'Message transféré';
   }
 
-  if (type === 'text' && !data.allowText) {
+  if (type === 'text' && !settings.allowText) {
     return 'Messages texte désactivés';
   }
 
-  if (type === 'photo' && !data.allowPhotos) {
+  if (type === 'photo' && !settings.allowPhotos) {
     return 'Photos désactivées';
   }
 
   if (
     ['video', 'animation'].includes(type) &&
-    !data.allowVideos
+    !settings.allowVideos
   ) {
     return 'Vidéos désactivées';
   }
 
-  if (type === 'document' && !data.allowDocuments) {
+  if (type === 'document' && !settings.allowDocuments) {
     return 'Documents désactivés';
   }
 
   if (
-    data.hashtags &&
+    settings.hashtags &&
     /(^|\s)#[\p{L}\p{N}_]+/u.test(text)
   ) {
     return 'Hashtag interdit';
   }
 
   if (
-    data.dashLines &&
+    settings.dashLines &&
     text.split('\n').some(line => /^\s*-\s+/.test(line))
   ) {
     return 'Ligne commençant par un tiret';
   }
 
   if (
-    data.blockLinks &&
+    settings.blockLinks &&
     /(?:https?:\/\/|www\.|t\.me\/|telegram\.me\/)/iu.test(text) &&
-    !isAllowedDomain(text)
+    !isAllowedDomain(text, settings)
   ) {
     return 'Lien interdit';
   }
 
   if (
-    data.blockMentions &&
+    settings.blockMentions &&
     /@[A-Za-z0-9_]{4,}/.test(text)
   ) {
     return 'Mention interdite';
   }
 
-  for (const domain of data.blockedDomains) {
+  for (const domain of settings.blockedDomains) {
     if (
       domainMatch(lower, domain) &&
-      !isAllowedDomain(text)
+      !isAllowedDomain(text, settings)
     ) {
       return `Domaine interdit : ${domain}`;
     }
@@ -759,8 +759,8 @@ function moderationReason(message) {
   const normalizedText = ` ${norm(text)} `;
 
   for (const phrase of [
-    ...data.bannedWords,
-    ...data.blockedPhrases
+    ...settings.bannedWords,
+    ...settings.blockedPhrases
   ]) {
     const normalizedPhrase = norm(phrase);
 
@@ -775,17 +775,17 @@ function moderationReason(message) {
   return null;
 }
 
-function cleanText(text) {
+function cleanText(text, settings = data) {
   let output = String(text || '');
 
-  if (data.cleanHashtags) {
+  if (settings.cleanHashtags) {
     output = output.replace(
       /(^|\s)#[\p{L}\p{N}_]+/gu,
       '$1'
     );
   }
 
-  if (data.cleanLinks) {
+  if (settings.cleanLinks) {
     output = output.replace(/(?:https?:\/\/|www\.)\S+/giu, url => {
       try {
         const parsed = new URL(url.startsWith('www.') ? 'https://' + url : url);
@@ -800,18 +800,18 @@ function cleanText(text) {
     });
   }
 
-  if (data.cleanMentions) {
+  if (settings.cleanMentions) {
     output = output.replace(/@[A-Za-z0-9_]{4,}/g, '');
   }
 
-  if (data.cleanEmojis) {
+  if (settings.cleanEmojis) {
     output = output.replace(
       /[\p{Extended_Pictographic}\uFE0F\u200D]/gu,
       ''
     );
   }
 
-  if (data.cleanEmptyLines) {
+  if (settings.cleanEmptyLines) {
     output = output
       .split('\n')
       .map(line => line.trimEnd())
@@ -828,33 +828,64 @@ function cleanText(text) {
 // Toutes les transformations appliquées aux publications automatiques doivent
 // aussi être enregistrées dans la file manuelle. Garder ce chemin unique évite
 // qu'un réglage actif (nettoyage, remplacement ou format) soit oublié.
-function transformPublicationText(text, maxLength = 4096, entities = []) {
+function transformPublicationText(text, maxLength = 4096, entities = [], settings = data) {
   const original = String(text || '');
-  const hasCleaning = data.cleanHashtags || data.cleanLinks || data.cleanMentions || data.cleanEmptyLines || data.cleanEmojis;
-  const cleanedText = hasCleaning ? cleanText(original) : original;
-  const hasReplacements = Array.isArray(data.textReplacements) && data.textReplacements.some(rule =>
+  const hasCleaning = settings.cleanHashtags || settings.cleanLinks || settings.cleanMentions || settings.cleanEmptyLines || settings.cleanEmojis;
+  const cleanedText = hasCleaning ? cleanText(original, settings) : original;
+  const hasReplacements = Array.isArray(settings.textReplacements) && settings.textReplacements.some(rule =>
     rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0
   );
-  const replacedText = hasReplacements ? applyTextReplacements(cleanedText, data.textReplacements).text : cleanedText;
-  return formatPostText(replacedText, maxLength, entities);
+  const replacedText = hasReplacements ? applyTextReplacements(cleanedText, settings.textReplacements).text : cleanedText;
+  return formatPostText(replacedText, maxLength, entities, settings);
+}
+
+function channelSyncRuleSettings(connection) {
+  const selected = new Set(Array.isArray(connection?.rules) ? connection.rules.filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)) : []);
+  const settings = { ...data };
+  for (const key of ['blockForwarded','allowText','allowPhotos','allowVideos','allowDocuments','hashtags','dashLines','blockLinks','blockMentions']) {
+    if (!selected.has(key)) settings[key] = DEFAULTS[key];
+  }
+  for (const key of ['cleanHashtags','cleanLinks','cleanMentions','cleanEmptyLines','cleanEmojis']) settings[key] = selected.has(key) && data[key] === true;
+  settings.bannedWords = selected.has('bannedWords') ? [...(data.bannedWords || [])] : [];
+  settings.blockedPhrases = selected.has('blockedPhrases') ? [...(data.blockedPhrases || [])] : [];
+  settings.blockedDomains = selected.has('blockedDomains') ? [...(data.blockedDomains || [])] : [];
+  settings.allowedDomains = selected.has('blockLinks') ? [...(data.allowedDomains || [])] : [];
+  settings.textReplacements = selected.has('textReplacements') ? [...(data.textReplacements || [])] : [];
+  settings.formatEnabled = selected.has('formatEnabled') && data.formatEnabled === true;
+  settings.formatFooterEnabled = selected.has('formatFooterEnabled') && data.formatFooterEnabled === true;
+  settings.hacooLinkReplacementEnabled = selected.has('hacooLinkReplacementEnabled') && data.hacooLinkReplacementEnabled === true;
+  return settings;
+}
+function channelSyncShouldForward(messages, connection) {
+  const settings = channelSyncRuleSettings(connection);
+  return !messages.some(message => moderationReason(message, settings));
+}
+async function transformChannelSyncText(text, maxLength, entities, connection) {
+  const settings = channelSyncRuleSettings(connection);
+  let output = String(text || '');
+  if (settings.hacooLinkReplacementEnabled && output) {
+    const result = await hacooPromoLinks.replaceHacooLinks(output, { cache: new Map() });
+    output = result.text;
+  }
+  return transformPublicationText(output, maxLength, entities, settings);
 }
 
 function stripFormattingMarkers(value) {
   return cleanPresentationLine(value);
 }
 
-function formatPostText(text, maxLength = 4096, entities = []) {
+function formatPostText(text, maxLength = 4096, entities = [], settings = data) {
  const original=String(text||'');
  let formatted=original;
- if(data.formatEnabled){
+ if(settings.formatEnabled){
   const lines=original.split('\n');
   const titleIndex=lines.findIndex(line=>line.trim());
   if(titleIndex>=0){
-   const prefix=String(data.formatTitlePrefix||''),suffix=String(data.formatTitleSuffix||'');
-   const code=String(data.formatPromoCode||'').trim();
-   const couponTemplate=String(data.formatCouponTemplate||'').trim();
+   const prefix=String(settings.formatTitlePrefix||''),suffix=String(settings.formatTitleSuffix||'');
+   const code=String(settings.formatPromoCode||'').trim();
+   const couponTemplate=String(settings.formatCouponTemplate||'').trim();
    const couponLine=couponTemplate?couponTemplate.replace(/\{code\}/gi,code):'';
-   const linkPrefix=String(data.formatLinkPrefix||'');
+   const linkPrefix=String(settings.formatLinkPrefix||'');
    let cleanTitle=lines[titleIndex].trim();
    const decorations=[prefix,suffix,'🛍️','🛍','🤩','‼️','‼','🔥','🎟️','🎟','🎁','🔗','👉🏼','👉','🚨','⭐️','⭐'];
    for(const marker of decorations.filter(Boolean)){
@@ -888,7 +919,7 @@ function formatPostText(text, maxLength = 4096, entities = []) {
    }
    formatted=output.join('\n').replace(/\n{3,}/g,'\n\n').trim();
    let linkIndex=formatted.split('\n').findIndex(line=>/(?:https?:\/\/|www\.)\S+/iu.test(line));
-   const linkSpacing=Math.max(0,Math.min(3,Number(data.formatCouponLinkSpacing)||0));
+   const linkSpacing=Math.max(0,Math.min(3,Number(settings.formatCouponLinkSpacing)||0));
    if(linkIndex>0&&linkSpacing){
     const formattedLines=formatted.split('\n');
     while(linkIndex>0&&formattedLines[linkIndex-1].trim()===''){formattedLines.splice(linkIndex-1,1);linkIndex--;}
@@ -902,10 +933,10 @@ function formatPostText(text, maxLength = 4096, entities = []) {
   // Nettoie les anciennes publications mal formées : jamais de mention seule.
   formatted = removeAffiliateDisclosureLines(formatted);
  }
- if(data.formatFooterEnabled && hasSubstantivePublicationText(formatted) && hasPublicationLink(formatted, entities)){
-  const footer=String(data.formatFooterText||'').replace(/\u0000/g,'').trim().slice(0,600);
+ if(settings.formatFooterEnabled && hasSubstantivePublicationText(formatted) && hasPublicationLink(formatted, entities)){
+  const footer=String(settings.formatFooterText||'').replace(/\u0000/g,'').trim().slice(0,600);
   const base=formatted.trimEnd();
-  const footerSpacing=Math.max(0,Math.min(3,Number(data.formatFooterSpacing)||0));
+  const footerSpacing=Math.max(0,Math.min(3,Number(settings.formatFooterSpacing)||0));
   const footerSeparator='\n'.repeat(footerSpacing+1);
   if(footer&&!base.endsWith(footer)&&!hasAffiliateDisclosure(base)&&base.length+footerSeparator.length+footer.length<=maxLength)formatted=base+footerSeparator+footer;
  }
@@ -2976,7 +3007,21 @@ async function restorePublicationVault(archiveId, destinationId, job) {
   return manifest;
 }
 function resenderConfigured() { return Number.isSafeInteger(TELEGRAM_API_ID) && TELEGRAM_API_ID > 0 && /^[a-f0-9]{32}$/iu.test(TELEGRAM_API_HASH); }
-async function activeResenderClient() { if (!resenderConfigured() || !data.channelSyncResenderSession) throw new Error('Configure TELEGRAM_API_ID, TELEGRAM_API_HASH puis connecte ton compte personnel.'); if (!resenderRuntime) resenderRuntime = createResenderClient({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH, session: data.channelSyncResenderSession }); if (!resenderRuntime.client.connected) await resenderRuntime.client.connect(); if (!await resenderRuntime.client.checkAuthorization()) throw new Error('Session personnelle expirée : reconnecte-toi.'); if (!resenderWatching) { watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => { await republishResender(resenderRuntime.client, connection.destinationChatId, messages); }, error => console.error('Resender:', String(error?.message || error))); resenderWatching = true; } return resenderRuntime.client; }
+async function activeResenderClient() {
+  if (!resenderConfigured() || !data.channelSyncResenderSession) throw new Error('Configure TELEGRAM_API_ID, TELEGRAM_API_HASH puis connecte ton compte personnel.');
+  if (!resenderRuntime) resenderRuntime = createResenderClient({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH, session: data.channelSyncResenderSession });
+  if (!resenderRuntime.client.connected) await resenderRuntime.client.connect();
+  if (!await resenderRuntime.client.checkAuthorization()) throw new Error('Session personnelle expirée : reconnecte-toi.');
+  if (!resenderWatching) {
+    watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => {
+      if (!channelSyncShouldForward(messages, connection)) return;
+      const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
+      await republishResender(resenderRuntime.client, connection.destinationChatId, messages, transformText);
+    }, error => console.error('Resender:', String(error?.message || error)));
+    resenderWatching = true;
+  }
+  return resenderRuntime.client;
+}
 
 async function executeChannelPurge(job) {
   if (channelPurgeRunning) return;
@@ -3056,7 +3101,10 @@ async function runChannelSyncImport(job) {
   if (!job || job.status !== 'queued') return;
   job.status = 'running'; job.startedAt = new Date().toISOString(); saveNow();
   try {
-    const result = await copyResenderRecent(await activeResenderClient(), job.sourceChatId, job.destinationChatId, job.count, data.channelSyncImportSeen || []);
+    const connection = channelSyncConnections().find(item => String(item.sourceChatId) === String(job.sourceChatId) && String(item.destinationChatId) === String(job.destinationChatId)) || { rules: [] };
+    const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
+    const shouldForward = messages => channelSyncShouldForward(messages, connection);
+    const result = await copyResenderRecent(await activeResenderClient(), job.sourceChatId, job.destinationChatId, job.count, data.channelSyncImportSeen || [], transformText, shouldForward);
     data.channelSyncImportSeen = [...new Set([...(data.channelSyncImportSeen || []), ...(result.keys || [])])].slice(-10000); job.status = 'completed'; job.completedAt = new Date().toISOString(); job.copied = result.copied; job.publications = result.publications; job.error = null;
   } catch (error) {
     job.status = 'failed'; job.completedAt = new Date().toISOString(); job.error = String(error?.errorMessage || error?.message || error).slice(0, 300);
@@ -4636,7 +4684,7 @@ app.get('/api/channel-sync', (_req, res) => {
 app.put('/api/channel-sync', (req, res) => {
   const supplied = Array.isArray(req.body?.connections) ? req.body.connections : [];
   if (supplied.length > 50) return res.status(400).json({ error: 'Maximum 50 connexions CHANNEL SYNC.' });
-  const connections = supplied.map((item, index) => ({ id: String(item?.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`, enabled: Boolean(item?.enabled), sourceChatId: String(item?.sourceChatId || '').trim(), destinationChatId: String(item?.destinationChatId || '').trim(), mode: String(item?.mode || 'automatic') }));
+  const connections = supplied.map((item, index) => ({ id: String(item?.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`, enabled: Boolean(item?.enabled), sourceChatId: String(item?.sourceChatId || '').trim(), destinationChatId: String(item?.destinationChatId || '').trim(), mode: String(item?.mode || 'automatic'), rules: [...new Set((Array.isArray(item?.rules) ? item.rules : []).filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)))] }));
   if (connections.some(item => !/^-?\d+$/u.test(item.sourceChatId) || !/^-?\d+$/u.test(item.destinationChatId) || item.sourceChatId === item.destinationChatId || !['automatic', 'manual'].includes(item.mode))) return res.status(400).json({ error: 'Chaque connexion doit avoir deux canaux/groupes différents et un mode valide.' });
   if (new Set(connections.map(item => `${item.sourceChatId}:${item.destinationChatId}`)).size !== connections.length) return res.status(400).json({ error: 'Cette connexion existe déjà.' });
   data.channelSyncConnections = connections;
