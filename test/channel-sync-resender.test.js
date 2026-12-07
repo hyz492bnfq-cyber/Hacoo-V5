@@ -179,3 +179,53 @@ test('Resender conserve les entités du message texte original sans transformati
   assert.equal(sent.message, 'Voir');
   assert.deepEqual(sent.formattingEntities, entities);
 });
+
+test('Resender attend la transformation asynchrone du texte avant la publication', async () => {
+  let sent;
+  const client = {
+    async getEntity(id) { return { id }; },
+    async sendMessage(destination, value) { sent = value.message; }
+  };
+  await republish(client, '-1002', [{ id: 51, message: 'publication source' }], async text => {
+    await Promise.resolve();
+    return `transformé : ${text}`;
+  });
+  assert.equal(sent, 'transformé : publication source');
+});
+
+test('Resender ignore les publications refusées par le filtre de la connexion lors de la copie historique', async () => {
+  const sent = [];
+  const client = {
+    async getEntity(id) { return { id }; },
+    async getMessages() { return [
+      { id: 3, message: 'à garder' },
+      { id: 2, message: 'à bloquer' },
+      { id: 1, message: 'à garder aussi' }
+    ]; },
+    async sendMessage(destination, value) { sent.push(value.message); }
+  };
+  const result = await copyRecent(client, '-1001', '-1002', 10, [], null, async group => group[0].message !== 'à bloquer');
+  assert.equal(result.publications, 2);
+  assert.deepEqual(sent, ['à garder', 'à garder aussi']);
+});
+
+
+test('Resender attend les transformations asynchrones pour les publications simples et les albums', async () => {
+  const sent = [];
+  const client = {
+    async getEntity(id) { return { id }; },
+    async downloadMedia(message) { return Buffer.from(String(message.id)); },
+    async sendMessage(destination, value) { sent.push({ type: 'text', ...value }); },
+    async sendFile(destination, value) { sent.push({ type: 'album', ...value }); }
+  };
+  const transform = async text => `RÈGLE: ${text}`;
+
+  await republish(client, '-1002', [{ id: 51, message: 'publication texte' }], transform);
+  await republish(client, '-1002', [
+    { id: 52, groupedId: 13n, message: 'publication album', photo: true },
+    { id: 53, groupedId: 13n, message: '', photo: true }
+  ], transform);
+
+  assert.equal(sent[0].message, 'RÈGLE: publication texte');
+  assert.equal(sent[1].caption, 'RÈGLE: publication album');
+});
