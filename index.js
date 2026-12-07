@@ -42,6 +42,7 @@ const { photoGroupRecoveryAction } = require('./lib/photo-group-recovery');
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
 const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
+const { CHANNEL_SYNC_RULE_KEYS, normalizeChannelSyncRules, buildChannelSyncRuleSettings, toModerationMessage } = require('./lib/channel-sync-rules');
 
 let sharp;
 try {
@@ -86,8 +87,6 @@ if (
     'Configure BOT_TOKEN, ADMIN_ID, CHANNEL_ID et DASHBOARD_PASSWORD dans FadeHost.'
   );
 }
-
-const CHANNEL_SYNC_RULE_KEYS = ["blockForwarded","allowText","allowPhotos","allowVideos","allowDocuments","hashtags","dashLines","blockLinks","blockMentions","bannedWords","blockedPhrases","blockedDomains","cleanHashtags","cleanLinks","cleanMentions","cleanEmptyLines","cleanEmojis","textReplacements","formatEnabled","formatFooterEnabled","hacooLinkReplacementEnabled"];
 
 const DEFAULTS = {
   enabled: true,
@@ -846,46 +845,11 @@ function transformPublicationText(text, maxLength = 4096, entities = [], setting
 }
 
 function channelSyncRuleSettings(connection) {
-  const selected = new Set(Array.isArray(connection?.rules) ? connection.rules.filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)) : []);
-  const settings = { ...data };
-  for (const key of ['blockForwarded','allowText','allowPhotos','allowVideos','allowDocuments','hashtags','dashLines','blockLinks','blockMentions']) {
-    if (!selected.has(key)) settings[key] = DEFAULTS[key];
-  }
-  for (const key of ['cleanHashtags','cleanLinks','cleanMentions','cleanEmptyLines','cleanEmojis']) settings[key] = selected.has(key) && data[key] === true;
-  settings.bannedWords = selected.has('bannedWords') ? [...(data.bannedWords || [])] : [];
-  settings.blockedPhrases = selected.has('blockedPhrases') ? [...(data.blockedPhrases || [])] : [];
-  settings.blockedDomains = selected.has('blockedDomains') ? [...(data.blockedDomains || [])] : [];
-  settings.allowedDomains = selected.has('blockLinks') ? [...(data.allowedDomains || [])] : [];
-  settings.textReplacements = selected.has('textReplacements') ? [...(data.textReplacements || [])] : [];
-  settings.formatEnabled = selected.has('formatEnabled') && data.formatEnabled === true;
-  settings.formatFooterEnabled = selected.has('formatFooterEnabled') && data.formatFooterEnabled === true;
-  settings.hacooLinkReplacementEnabled = selected.has('hacooLinkReplacementEnabled') && data.hacooLinkReplacementEnabled === true;
-  return settings;
-}
-function channelSyncMessageForModeration(message) {
-  const media = message?.media;
-  const document = media?.document;
-  const attributes = Array.isArray(document?.attributes) ? document.attributes : [];
-  const mimeType = String(document?.mimeType || '').toLowerCase();
-  const isPhoto = Boolean(media?.photo);
-  const isAnimation = attributes.some(attribute => attribute?.className === 'DocumentAttributeAnimated') || mimeType === 'image/gif';
-  const isVideo = attributes.some(attribute => attribute?.className === 'DocumentAttributeVideo') || mimeType.startsWith('video/');
-  const isAudio = attributes.some(attribute => attribute?.className === 'DocumentAttributeAudio') || mimeType.startsWith('audio/');
-  const isDocument = Boolean(document) && !isAnimation && !isVideo && !isAudio;
-  return {
-    text: String(message?.message || ''),
-    caption: '',
-    photo: isPhoto ? [{}] : null,
-    animation: isAnimation ? {} : null,
-    video: isVideo ? {} : null,
-    audio: isAudio ? {} : null,
-    document: isDocument ? {} : null,
-    forward_origin: message?.fwdFrom || message?.forward_origin || null
-  };
+  return buildChannelSyncRuleSettings(data, DEFAULTS, connection);
 }
 function channelSyncShouldForward(messages, connection) {
   const settings = channelSyncRuleSettings(connection);
-  return !messages.some(message => moderationReason(channelSyncMessageForModeration(message), settings));
+  return !messages.some(message => moderationReason(toModerationMessage(message), settings));
 }
 async function transformChannelSyncText(text, maxLength, entities, connection) {
   const settings = channelSyncRuleSettings(connection);
