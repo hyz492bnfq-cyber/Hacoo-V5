@@ -4874,71 +4874,35 @@ app.post('/api/settings', (req, res) => {
 
 app.post('/api/rules', (req, res) => {
   const { list, value, action, index } = req.body;
+  const lists = ['bannedWords', 'blockedPhrases', 'blockedDomains', 'allowedDomains'];
+  if (!lists.includes(list)) return res.status(400).json({ error: 'Liste inconnue' });
 
-  const lists = [
-    'bannedWords',
-    'blockedPhrases',
-    'blockedDomains',
-    'allowedDomains'
-  ];
-
-  if (!lists.includes(list)) {
-    return res.status(400).json({
-      error: 'Liste inconnue'
-    });
-  }
+  const selectedIds = selectedSettingsTargets();
+  const targets = selectedIds.length ? selectedIds.map(id => {
+    if (!data.channelSettingsOverrides[id]) data.channelSettingsOverrides[id] = {};
+    if (!Array.isArray(data.channelSettingsOverrides[id][list])) data.channelSettingsOverrides[id][list] = clone(data[list]);
+    return data.channelSettingsOverrides[id];
+  }) : [data];
 
   if (action === 'remove') {
-    const i = Number(index);
-
-    if (
-      Number.isInteger(i) &&
-      i >= 0 &&
-      i < data[list].length
-    ) {
-      data[list].splice(i, 1);
+    const removeIndex = Number(index);
+    for (const target of targets) {
+      if (Number.isInteger(removeIndex) && removeIndex >= 0 && removeIndex < target[list].length) target[list].splice(removeIndex, 1);
     }
   } else {
-    const valueToAdd = String(value || '')
-      .trim()
-      .slice(0, 200);
-
-    if (!valueToAdd) {
-      return res.status(400).json({
-        error: 'Valeur vide'
-      });
-    }
-
+    const valueToAdd = String(value || '').trim().slice(0, 200);
+    if (!valueToAdd) return res.status(400).json({ error: 'Valeur vide' });
     const normalized = list.includes('Domains')
-      ? valueToAdd
-          .toLowerCase()
-          .replace(/^https?:\/\//, '')
-          .replace(/^www\./, '')
-          .split('/')[0]
+      ? valueToAdd.toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0]
       : valueToAdd;
-
-    if (
-      !data[list].some(
-        item =>
-          String(item).toLowerCase() ===
-          normalized.toLowerCase()
-      )
-    ) {
-      data[list].push(normalized);
+    for (const target of targets) {
+      if (!target[list].some(item => String(item).toLowerCase() === normalized.toLowerCase())) target[list].push(normalized);
     }
   }
 
   saveData();
-
-  res.json({
-    ok: true,
-    rules: {
-      bannedWords: data.bannedWords,
-      blockedPhrases: data.blockedPhrases,
-      blockedDomains: data.blockedDomains,
-      allowedDomains: data.allowedDomains
-    }
-  });
+  const effective = selectedIds.length ? data.channelSettingsOverrides[selectedIds[0]] : data;
+  res.json({ ok: true, rules: Object.fromEntries(lists.map(key => [key, effective[key] ?? data[key]])) });
 });
 
 // Remplacements de texte : remplace la liste complète (désactivés conservés).
