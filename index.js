@@ -298,9 +298,13 @@ function normalizeData(saved) {
   out.channelSyncConnections = out.channelSyncConnections.filter(item => item && typeof item === 'object').map((item, index) => ({
     id: String(item.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`,
     enabled: Boolean(item.enabled), sourceChatId: String(item.sourceChatId || '').trim().slice(0, 80), destinationChatId: String(item.destinationChatId || '').trim().slice(0, 80),
-    mode: ['automatic', 'manual'].includes(item.mode) ? item.mode : 'automatic'
+    mode: ['automatic', 'manual'].includes(item.mode) ? item.mode : 'automatic',
+    rules: [...new Set((Array.isArray(item.rules) ? item.rules : []).filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)))]
   })).filter(item => /^-?\d+$/u.test(item.sourceChatId) && /^-?\d+$/u.test(item.destinationChatId) && item.sourceChatId !== item.destinationChatId).slice(-50);
-  if (!out.channelSyncConnections.length && out.channelSync.sourceChatId && out.channelSync.destinationChatId && out.channelSync.sourceChatId !== out.channelSync.destinationChatId) out.channelSyncConnections.push({ id: 'sync-1', ...out.channelSync });
+  if (!out.channelSyncConnections.length && out.channelSync.sourceChatId && out.channelSync.destinationChatId && out.channelSync.sourceChatId !== out.channelSync.destinationChatId) {
+    const legacyRules = [...new Set((Array.isArray(out.channelSync.rules) ? out.channelSync.rules : []).filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)))];
+    out.channelSyncConnections.push({ id: 'sync-1', ...out.channelSync, rules: legacyRules });
+  }
   if (!out.affiliateSync || typeof out.affiliateSync !== 'object' || Array.isArray(out.affiliateSync)) out.affiliateSync = { lastSyncAt: null, lastError: null, total: 0 };
   out.stats = {
     ...clone(DEFAULTS.stats),
@@ -858,9 +862,30 @@ function channelSyncRuleSettings(connection) {
   settings.hacooLinkReplacementEnabled = selected.has('hacooLinkReplacementEnabled') && data.hacooLinkReplacementEnabled === true;
   return settings;
 }
+function channelSyncMessageForModeration(message) {
+  const media = message?.media;
+  const document = media?.document;
+  const attributes = Array.isArray(document?.attributes) ? document.attributes : [];
+  const mimeType = String(document?.mimeType || '').toLowerCase();
+  const isPhoto = Boolean(media?.photo);
+  const isAnimation = attributes.some(attribute => attribute?.className === 'DocumentAttributeAnimated') || mimeType === 'image/gif';
+  const isVideo = attributes.some(attribute => attribute?.className === 'DocumentAttributeVideo') || mimeType.startsWith('video/');
+  const isAudio = attributes.some(attribute => attribute?.className === 'DocumentAttributeAudio') || mimeType.startsWith('audio/');
+  const isDocument = Boolean(document) && !isAnimation && !isVideo && !isAudio;
+  return {
+    text: String(message?.message || ''),
+    caption: '',
+    photo: isPhoto ? [{}] : null,
+    animation: isAnimation ? {} : null,
+    video: isVideo ? {} : null,
+    audio: isAudio ? {} : null,
+    document: isDocument ? {} : null,
+    forward_origin: message?.fwdFrom || message?.forward_origin || null
+  };
+}
 function channelSyncShouldForward(messages, connection) {
   const settings = channelSyncRuleSettings(connection);
-  return !messages.some(message => moderationReason(message, settings));
+  return !messages.some(message => moderationReason(channelSyncMessageForModeration(message), settings));
 }
 async function transformChannelSyncText(text, maxLength, entities, connection) {
   const settings = channelSyncRuleSettings(connection);
