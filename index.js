@@ -287,9 +287,9 @@ function normalizeData(saved) {
 
   if (!out.geminiModelState || typeof out.geminiModelState !== 'object' || Array.isArray(out.geminiModelState)) out.geminiModelState = {};
   if (!out.channelSettingsOverrides || typeof out.channelSettingsOverrides !== 'object' || Array.isArray(out.channelSettingsOverrides)) out.channelSettingsOverrides = {};
-  out.channelSettingsOverrides = Object.fromEntries(Object.entries(out.channelSettingsOverrides).filter(([id, value]) => /^-?\\d{1,20}$/u.test(id) && value && typeof value === 'object' && !Array.isArray(value)).map(([id, value]) => [id, Object.fromEntries(Object.entries(value).filter(([key]) => ["hashtags","dashLines","blockLinks","blockMentions","blockForwarded","cleanHashtags","cleanLinks","cleanMentions","cleanEmptyLines","cleanEmojis","duplicates","duplicateMode","windowMinutes","similarityThreshold","duplicateImages","duplicateAlbums","detectSimilarText","detectModifiedImages","compareLinks","allowPhotos","allowVideos","allowDocuments","allowText","groupPhotos","hacooLinkReplacementEnabled","formatEnabled","formatTitlePrefix","formatTitleSuffix","formatCouponTemplate","formatPromoCode","formatLinkPrefix","formatFooterEnabled","formatFooterText","formatCouponLinkSpacing","formatFooterSpacing","formatFooterItalic","bannedWords","blockedPhrases","blockedDomains","allowedDomains","textReplacements"].includes(key)))]));
+  out.channelSettingsOverrides = Object.fromEntries(Object.entries(out.channelSettingsOverrides).filter(([id, value]) => /^-?\d{1,20}$/u.test(id) && value && typeof value === 'object' && !Array.isArray(value)).map(([id, value]) => [id, Object.fromEntries(Object.entries(value).filter(([key]) => ["hashtags","dashLines","blockLinks","blockMentions","blockForwarded","cleanHashtags","cleanLinks","cleanMentions","cleanEmptyLines","cleanEmojis","duplicates","duplicateMode","windowMinutes","similarityThreshold","duplicateImages","duplicateAlbums","detectSimilarText","detectModifiedImages","compareLinks","allowPhotos","allowVideos","allowDocuments","allowText","groupPhotos","hacooLinkReplacementEnabled","formatEnabled","formatTitlePrefix","formatTitleSuffix","formatCouponTemplate","formatPromoCode","formatLinkPrefix","formatFooterEnabled","formatFooterText","formatCouponLinkSpacing","formatFooterSpacing","formatFooterItalic","bannedWords","blockedPhrases","blockedDomains","allowedDomains","textReplacements"].includes(key)))]));
   if (!Array.isArray(out.settingsTargetChannelIds)) out.settingsTargetChannelIds = [];
-  out.settingsTargetChannelIds = [...new Set(out.settingsTargetChannelIds.map(String).filter(id => /^-?\\d{1,20}$/u.test(id)))].slice(0, 100);
+  out.settingsTargetChannelIds = [...new Set(out.settingsTargetChannelIds.map(String).filter(id => /^-?\d{1,20}$/u.test(id)))].slice(0, 100);
   // Reset one time the legacy rules so the upgraded feature starts from a clean configuration.
   if (Number(saved.hacooAutoAppendVersion || 0) < 2) out.hacooAutoAppendRules = [];
   else out.hacooAutoAppendRules = hacooAutoAppend.normalizeRules(out.hacooAutoAppendRules);
@@ -340,7 +340,7 @@ function getSetting(key) {
   return override && Object.prototype.hasOwnProperty.call(override, key) ? override[key] : data[key];
 }
 function selectedSettingsTargets() {
-  return [...new Set((data.settingsTargetChannelIds || []).map(String).filter(id => /^-?\\d{1,20}$/u.test(id)))].slice(0, 100);
+  return [...new Set((data.settingsTargetChannelIds || []).map(String).filter(id => /^-?\d{1,20}$/u.test(id)))].slice(0, 100);
 }
 function writeSetting(key, value) {
   const targets = selectedSettingsTargets();
@@ -714,7 +714,7 @@ function domainMatch(text, domain) {
 }
 
 function isAllowedDomain(text) {
-  return data.allowedDomains.some(domain =>
+  return getSetting('allowedDomains').some(domain =>
     domainMatch(text, domain)
   );
 }
@@ -724,45 +724,45 @@ function moderationReason(message) {
   const lower = text.toLowerCase();
   const type = msgMediaType(message);
 
-  if (data.blockForwarded && message.forward_origin) {
+  if (getSetting('blockForwarded') && message.forward_origin) {
     return 'Message transféré';
   }
 
-  if (type === 'text' && !data.allowText) {
+  if (type === 'text' && !getSetting('allowText')) {
     return 'Messages texte désactivés';
   }
 
-  if (type === 'photo' && !data.allowPhotos) {
+  if (type === 'photo' && !getSetting('allowPhotos')) {
     return 'Photos désactivées';
   }
 
   if (
     ['video', 'animation'].includes(type) &&
-    !data.allowVideos
+    !getSetting('allowVideos')
   ) {
     return 'Vidéos désactivées';
   }
 
-  if (type === 'document' && !data.allowDocuments) {
+  if (type === 'document' && !getSetting('allowDocuments')) {
     return 'Documents désactivés';
   }
 
   if (
-    data.hashtags &&
+    getSetting('hashtags') &&
     /(^|\s)#[\p{L}\p{N}_]+/u.test(text)
   ) {
     return 'Hashtag interdit';
   }
 
   if (
-    data.dashLines &&
+    getSetting('dashLines') &&
     text.split('\n').some(line => /^\s*-\s+/.test(line))
   ) {
     return 'Ligne commençant par un tiret';
   }
 
   if (
-    data.blockLinks &&
+    getSetting('blockLinks') &&
     /(?:https?:\/\/|www\.|t\.me\/|telegram\.me\/)/iu.test(text) &&
     !isAllowedDomain(text)
   ) {
@@ -770,13 +770,13 @@ function moderationReason(message) {
   }
 
   if (
-    data.blockMentions &&
+    getSetting('blockMentions') &&
     /@[A-Za-z0-9_]{4,}/.test(text)
   ) {
     return 'Mention interdite';
   }
 
-  for (const domain of data.blockedDomains) {
+  for (const domain of getSetting('blockedDomains')) {
     if (
       domainMatch(lower, domain) &&
       !isAllowedDomain(text)
@@ -788,8 +788,8 @@ function moderationReason(message) {
   const normalizedText = ` ${norm(text)} `;
 
   for (const phrase of [
-    ...data.bannedWords,
-    ...data.blockedPhrases
+    ...getSetting('bannedWords'),
+    ...getSetting('blockedPhrases')
   ]) {
     const normalizedPhrase = norm(phrase);
 
@@ -807,14 +807,14 @@ function moderationReason(message) {
 function cleanText(text) {
   let output = String(text || '');
 
-  if (data.cleanHashtags) {
+  if (getSetting('cleanHashtags')) {
     output = output.replace(
       /(^|\s)#[\p{L}\p{N}_]+/gu,
       '$1'
     );
   }
 
-  if (data.cleanLinks) {
+  if (getSetting('cleanLinks')) {
     output = output.replace(/(?:https?:\/\/|www\.)\S+/giu, url => {
       try {
         const parsed = new URL(url.startsWith('www.') ? 'https://' + url : url);
@@ -829,18 +829,18 @@ function cleanText(text) {
     });
   }
 
-  if (data.cleanMentions) {
+  if (getSetting('cleanMentions')) {
     output = output.replace(/@[A-Za-z0-9_]{4,}/g, '');
   }
 
-  if (data.cleanEmojis) {
+  if (getSetting('cleanEmojis')) {
     output = output.replace(
       /[\p{Extended_Pictographic}\uFE0F\u200D]/gu,
       ''
     );
   }
 
-  if (data.cleanEmptyLines) {
+  if (getSetting('cleanEmptyLines')) {
     output = output
       .split('\n')
       .map(line => line.trimEnd())
@@ -859,12 +859,12 @@ function cleanText(text) {
 // qu'un réglage actif (nettoyage, remplacement ou format) soit oublié.
 function transformPublicationText(text, maxLength = 4096, entities = []) {
   const original = String(text || '');
-  const hasCleaning = data.cleanHashtags || data.cleanLinks || data.cleanMentions || data.cleanEmptyLines || data.cleanEmojis;
+  const hasCleaning = getSetting('cleanHashtags') || getSetting('cleanLinks') || getSetting('cleanMentions') || getSetting('cleanEmptyLines') || getSetting('cleanEmojis');
   const cleanedText = hasCleaning ? cleanText(original) : original;
-  const hasReplacements = Array.isArray(data.textReplacements) && data.textReplacements.some(rule =>
+  const hasReplacements = Array.isArray(getSetting('textReplacements')) && getSetting('textReplacements').some(rule =>
     rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0
   );
-  const replacedText = hasReplacements ? applyTextReplacements(cleanedText, data.textReplacements).text : cleanedText;
+  const replacedText = hasReplacements ? applyTextReplacements(cleanedText, getSetting('textReplacements')).text : cleanedText;
   return formatPostText(replacedText, maxLength, entities);
 }
 
@@ -875,15 +875,15 @@ function stripFormattingMarkers(value) {
 function formatPostText(text, maxLength = 4096, entities = []) {
  const original=String(text||'');
  let formatted=original;
- if(data.formatEnabled){
+ if(getSetting('formatEnabled')){
   const lines=original.split('\n');
   const titleIndex=lines.findIndex(line=>line.trim());
   if(titleIndex>=0){
-   const prefix=String(data.formatTitlePrefix||''),suffix=String(data.formatTitleSuffix||'');
-   const code=String(data.formatPromoCode||'').trim();
-   const couponTemplate=String(data.formatCouponTemplate||'').trim();
+   const prefix=String(getSetting('formatTitlePrefix')||''),suffix=String(getSetting('formatTitleSuffix')||'');
+   const code=String(getSetting('formatPromoCode')||'').trim();
+   const couponTemplate=String(getSetting('formatCouponTemplate')||'').trim();
    const couponLine=couponTemplate?couponTemplate.replace(/\{code\}/gi,code):'';
-   const linkPrefix=String(data.formatLinkPrefix||'');
+   const linkPrefix=String(getSetting('formatLinkPrefix')||'');
    let cleanTitle=lines[titleIndex].trim();
    const decorations=[prefix,suffix,'🛍️','🛍','🤩','‼️','‼','🔥','🎟️','🎟','🎁','🔗','👉🏼','👉','🚨','⭐️','⭐'];
    for(const marker of decorations.filter(Boolean)){
@@ -917,7 +917,7 @@ function formatPostText(text, maxLength = 4096, entities = []) {
    }
    formatted=output.join('\n').replace(/\n{3,}/g,'\n\n').trim();
    let linkIndex=formatted.split('\n').findIndex(line=>/(?:https?:\/\/|www\.)\S+/iu.test(line));
-   const linkSpacing=Math.max(0,Math.min(3,Number(data.formatCouponLinkSpacing)||0));
+   const linkSpacing=Math.max(0,Math.min(3,Number(getSetting('formatCouponLinkSpacing'))||0));
    if(linkIndex>0&&linkSpacing){
     const formattedLines=formatted.split('\n');
     while(linkIndex>0&&formattedLines[linkIndex-1].trim()===''){formattedLines.splice(linkIndex-1,1);linkIndex--;}
@@ -931,10 +931,10 @@ function formatPostText(text, maxLength = 4096, entities = []) {
   // Nettoie les anciennes publications mal formées : jamais de mention seule.
   formatted = removeAffiliateDisclosureLines(formatted);
  }
- if(data.formatFooterEnabled && hasSubstantivePublicationText(formatted) && hasPublicationLink(formatted, entities)){
-  const footer=String(data.formatFooterText||'').replace(/\u0000/g,'').trim().slice(0,600);
+ if(getSetting('formatFooterEnabled') && hasSubstantivePublicationText(formatted) && hasPublicationLink(formatted, entities)){
+  const footer=String(getSetting('formatFooterText')||'').replace(/\u0000/g,'').trim().slice(0,600);
   const base=formatted.trimEnd();
-  const footerSpacing=Math.max(0,Math.min(3,Number(data.formatFooterSpacing)||0));
+  const footerSpacing=Math.max(0,Math.min(3,Number(getSetting('formatFooterSpacing'))||0));
   const footerSeparator='\n'.repeat(footerSpacing+1);
   if(footer&&!base.endsWith(footer)&&!hasAffiliateDisclosure(base)&&base.length+footerSeparator.length+footer.length<=maxLength)formatted=base+footerSeparator+footer;
  }
@@ -942,9 +942,9 @@ function formatPostText(text, maxLength = 4096, entities = []) {
 }
 
 function publicationFooterEntities(text){
- const footer=String(data.formatFooterText||'').replace(/\u0000/g,'').trim().slice(0,600);
+ const footer=String(getSetting('formatFooterText')||'').replace(/\u0000/g,'').trim().slice(0,600);
  const value=String(text||'');
- if(!data.formatFooterEnabled||data.formatFooterItalic===false||!footer||!value.endsWith(footer))return [];
+ if(!getSetting('formatFooterEnabled')||getSetting('formatFooterItalic')===false||!footer||!value.endsWith(footer))return [];
  return [{type:'italic',offset:value.length-footer.length,length:footer.length}];
 }
 
@@ -1363,7 +1363,7 @@ async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, g
   }
 
   const now = Date.now();
-  const cutoff = now - Number(data.windowMinutes) * 60000;
+  const cutoff = now - Number(getSetting('windowMinutes')) * 60000;
   const currentIds = new Set((currentMessages || []).map(message => message.message_id));
   const byId = new Map();
 
@@ -1525,11 +1525,11 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
   if (!text.trim()) return null;
 
   const now = Date.now();
-  const cutoff = now - Number(data.windowMinutes) * 60000;
+  const cutoff = now - Number(getSetting('windowMinutes')) * 60000;
 
   data.textSeen = data.textSeen.filter(item => item.time >= cutoff);
 
-  const key = norm(text, data.compareLinks);
+  const key = norm(text, getSetting('compareLinks'));
   if (!key) return null;
 
   let match = null;
@@ -1543,8 +1543,8 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
 
     const score = key === item.key ? 1 : similarity(key, item.key);
     const eligible = (
-      data.duplicateMode === 'exact' || !data.detectSimilarText
-    ) ? key === item.key : score >= Number(data.similarityThreshold);
+      getSetting('duplicateMode') === 'exact' || !getSetting('detectSimilarText')
+    ) ? key === item.key : score >= Number(getSetting('similarityThreshold'));
 
     if (eligible && score > bestScore) {
       match = item;
@@ -1568,8 +1568,8 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
 
 async function findImageDuplicate(ctx, message) {
   if (
-    !data.duplicateImages ||
-    !data.detectModifiedImages ||
+    !getSetting('duplicateImages') ||
+    !getSetting('detectModifiedImages') ||
     !message.photo?.length
   ) {
     return null;
@@ -1579,7 +1579,7 @@ async function findImageDuplicate(ctx, message) {
   if (!fingerprint?.hash) return null;
   const { hash, colorSignature } = fingerprint;
 
-  const cutoff = Date.now() - Number(data.windowMinutes) * 60000;
+  const cutoff = Date.now() - Number(getSetting('windowMinutes')) * 60000;
   data.imageHashes = data.imageHashes.filter(item => item.time >= cutoff);
 
   const currentText = msgText(message);
@@ -1745,6 +1745,10 @@ async function deleteMessageGroup(ctx, messages, reason) {
 
 async function processMessages(ctx, messages, options = {}) {
   if (!messages.length) return;
+  const scopedChannelId = String(messages[0]?.chat?.id || '');
+  if (scopedChannelId && channelSettingsContext.getStore() !== scopedChannelId) {
+    return channelSettingsContext.run(scopedChannelId, () => processMessages(ctx, messages, options));
+  }
 
   // Par défaut, seuls les media_group_id Telegram constituent une preuve d'album.
   // L'exception n'est accessible qu'au collecteur interne, après validation
@@ -1793,7 +1797,7 @@ async function processMessages(ctx, messages, options = {}) {
     return;
   }
 
-  if (data.duplicates) {
+  if (getSetting('duplicates')) {
     const text = msgText(captionSource);
     const currentPhotoFileId = messages
       .find(message => message.photo?.length)
@@ -1807,20 +1811,20 @@ async function processMessages(ctx, messages, options = {}) {
       textCandidate = findTextDuplicate(text, groupId, first.message_id, currentPhotoFileId);
     }
 
-    if (data.duplicateImages) {
+    if (getSetting('duplicateImages')) {
       for (const message of messages) {
         if (message.photo?.length) await findImageDuplicate(ctx, message);
       }
     }
 
-    if (groupId && data.duplicateAlbums) {
+    if (groupId && getSetting('duplicateAlbums')) {
       const signatures = messages
         .map(message => message.photo?.at(-1)?.file_unique_id || message.video?.file_unique_id || '')
         .filter(Boolean)
         .sort();
       if (signatures.length) {
         const signature = signatures.join(':');
-        const cutoff = Date.now() - Number(data.windowMinutes) * 60000;
+        const cutoff = Date.now() - Number(getSetting('windowMinutes')) * 60000;
         data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
         const exactAlbumMatch = data.albumSeen.find(item => item.signature === signature);
         if (exactAlbumMatch) {
@@ -1889,7 +1893,7 @@ async function processMessages(ctx, messages, options = {}) {
         reason: 'Candidat de doublon à vérifier', type: 'Candidat texte', action: 'review',
         originalText: String(textCandidate.original || '').slice(0, 500),
         duplicateText: text.slice(0, 500), originalMessageId: textCandidate.messageId || null,
-        messageId: first.message_id, groupId, confidence: Number(data.similarityThreshold),
+        messageId: first.message_id, groupId, confidence: Number(getSetting('similarityThreshold')),
         aiReason: result.reviewCandidate.reason
       });
     }
@@ -1937,7 +1941,7 @@ async function processMessages(ctx, messages, options = {}) {
   }
 
   // Convertit les liens Hacoo uniquement si l'option est activée dans le tableau de bord.
-  if (data.hacooLinkReplacementEnabled) {
+  if (getSetting('hacooLinkReplacementEnabled')) {
     const promoLinkCache = new Map();
     const promoLinkErrors = [];
     for (const message of messages) {
@@ -1969,14 +1973,14 @@ async function processMessages(ctx, messages, options = {}) {
   let cleaned = false;
 
   if (
-    data.cleanHashtags ||
-    data.cleanLinks ||
-    data.cleanMentions ||
-    data.cleanEmptyLines ||
-    data.cleanEmojis ||
-    data.formatEnabled ||
-    data.formatFooterEnabled ||
-    (Array.isArray(data.textReplacements) && data.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
+    getSetting('cleanHashtags') ||
+    getSetting('cleanLinks') ||
+    getSetting('cleanMentions') ||
+    getSetting('cleanEmptyLines') ||
+    getSetting('cleanEmojis') ||
+    getSetting('formatEnabled') ||
+    getSetting('formatFooterEnabled') ||
+    (Array.isArray(getSetting('textReplacements')) && getSetting('textReplacements').some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
   ) {
     for (const message of messages) {
       const original = msgText(message);
@@ -2079,8 +2083,8 @@ function clearPersistedPhotoGroup(group) {
 
 function anyCleaningEnabled() {
   return Boolean(
-    data.cleanHashtags || data.cleanLinks || data.cleanMentions ||
-    data.cleanEmptyLines || data.cleanEmojis
+    getSetting('cleanHashtags') || getSetting('cleanLinks') || getSetting('cleanMentions') ||
+    getSetting('cleanEmptyLines') || getSetting('cleanEmojis')
   );
 }
 
@@ -4763,11 +4767,11 @@ app.get('/api/state', (_req, res) => {
       .reverse(),
 
     rules: {
-      bannedWords: data.bannedWords,
-      blockedPhrases: data.blockedPhrases,
-      blockedDomains: data.blockedDomains,
-      allowedDomains: data.allowedDomains,
-      textReplacements: data.textReplacements
+      bannedWords: selectedSettingsTargets().length ? (data.channelSettingsOverrides[selectedSettingsTargets()[0]]?.bannedWords ?? data.bannedWords) : data.bannedWords,
+      blockedPhrases: selectedSettingsTargets().length ? (data.channelSettingsOverrides[selectedSettingsTargets()[0]]?.blockedPhrases ?? data.blockedPhrases) : data.blockedPhrases,
+      blockedDomains: selectedSettingsTargets().length ? (data.channelSettingsOverrides[selectedSettingsTargets()[0]]?.blockedDomains ?? data.blockedDomains) : data.blockedDomains,
+      allowedDomains: selectedSettingsTargets().length ? (data.channelSettingsOverrides[selectedSettingsTargets()[0]]?.allowedDomains ?? data.allowedDomains) : data.allowedDomains,
+      textReplacements: selectedSettingsTargets().length ? (data.channelSettingsOverrides[selectedSettingsTargets()[0]]?.textReplacements ?? data.textReplacements) : data.textReplacements
     }
   });
 });
@@ -4775,14 +4779,14 @@ app.get('/api/state', (_req, res) => {
 app.get('/api/settings/channels', (_req, res) => {
   const registry = parseChannelRegistry();
   const chats = [...new Map([...(data.channelSyncChats || []), ...(registry.channels || []).map(item => ({ id: item.id, name: item.name, type: 'channel' })), { id: CHANNEL_ID, name: 'Canal principal', type: 'channel' }].map(item => [String(item.id), item])).values()]
-    .filter(chat => /^-?\\d{1,20}$/u.test(String(chat.id)) && ['channel', 'supergroup', 'groupe', 'group'].includes(String(chat.type || '').toLowerCase()));
+    .filter(chat => /^-?\d{1,20}$/u.test(String(chat.id)) && ['channel', 'supergroup', 'groupe', 'group'].includes(String(chat.type || '').toLowerCase()));
   res.set('Cache-Control', 'no-store').json({ chats, selectedIds: selectedSettingsTargets() });
 });
 app.put('/api/settings/channels', (req, res) => {
   const supplied = req.body?.channelIds;
   if (!Array.isArray(supplied) || supplied.length > 100) return res.status(400).json({ error: 'Sélection de canaux invalide (maximum 100).' });
   const ids = [...new Set(supplied.map(value => String(value).trim()))];
-  if (ids.some(id => !/^-?\\d{1,20}$/u.test(id))) return res.status(400).json({ error: 'Un identifiant de canal est invalide.' });
+  if (ids.some(id => !/^-?\d{1,20}$/u.test(id))) return res.status(400).json({ error: 'Un identifiant de canal est invalide.' });
   const registry = parseChannelRegistry();
   const known = new Set([...(data.channelSyncChats || []).map(chat => String(chat.id)), ...(registry.channels || []).map(chat => String(chat.id)), String(CHANNEL_ID)]);
   if (ids.some(id => !known.has(id))) return res.status(400).json({ error: 'Un canal sélectionné ne figure pas dans la liste Telegram. Actualise les canaux puis réessaie.' });
@@ -4823,14 +4827,14 @@ app.post('/api/settings', (req, res) => {
 
   for (const key of allowedBooleans) {
     if (typeof req.body[key] === 'boolean') {
-      data[key] = req.body[key];
+      writeSetting(key, req.body[key]);
     }
   }
 
   if (
     WINDOW_OPTIONS.includes(Number(req.body.windowMinutes))
   ) {
-    data.windowMinutes = Number(req.body.windowMinutes);
+    writeSetting('windowMinutes', Number(req.body.windowMinutes));
   }
 
   if (
@@ -4840,28 +4844,25 @@ app.post('/api/settings', (req, res) => {
   }
 
   if (['exact', 'similar'].includes(req.body.duplicateMode)) {
-    data.duplicateMode = req.body.duplicateMode;
+    writeSetting('duplicateMode', req.body.duplicateMode);
   }
 
   if (Number.isFinite(Number(req.body.similarityThreshold))) {
-    data.similarityThreshold = Math.min(
-      0.95,
-      Math.max(0.4, Number(req.body.similarityThreshold))
-    );
+    writeSetting('similarityThreshold', Math.min(0.95, Math.max(0.4, Number(req.body.similarityThreshold))));
   }
 
   if (typeof req.body.botPaused === 'boolean') {
     data.botPaused = req.body.botPaused;
   }
 
-  if (typeof req.body.formatEnabled === 'boolean') data.formatEnabled = req.body.formatEnabled;
-  if (typeof req.body.formatFooterEnabled === 'boolean') data.formatFooterEnabled = req.body.formatFooterEnabled;
-  if (typeof req.body.formatFooterItalic === 'boolean') data.formatFooterItalic = req.body.formatFooterItalic;
+  if (typeof req.body.formatEnabled === 'boolean') writeSetting('formatEnabled', req.body.formatEnabled);
+  if (typeof req.body.formatFooterEnabled === 'boolean') writeSetting('formatFooterEnabled', req.body.formatFooterEnabled);
+  if (typeof req.body.formatFooterItalic === 'boolean') writeSetting('formatFooterItalic', req.body.formatFooterItalic);
   for (const key of ['formatCouponLinkSpacing', 'formatFooterSpacing']) {
-    if (Number.isInteger(Number(req.body[key]))) data[key] = Math.max(0, Math.min(3, Number(req.body[key])));
+    if (Number.isInteger(Number(req.body[key]))) writeSetting(key, Math.max(0, Math.min(3, Number(req.body[key]))));
   }
   for (const key of ['formatTitlePrefix', 'formatTitleSuffix', 'formatCouponTemplate', 'formatPromoCode', 'formatLinkPrefix', 'formatFooterText']) {
-    if (typeof req.body[key] === 'string') data[key] = req.body[key].replace(/\u0000/g, '').slice(0, key === 'formatFooterText' ? 600 : 160);
+    if (typeof req.body[key] === 'string') writeSetting(key, req.body[key].replace(/\u0000/g, '').slice(0, key === 'formatFooterText' ? 600 : 160));
   }
 
   trimHistory();
