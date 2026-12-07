@@ -298,10 +298,10 @@ function normalizeData(saved) {
     id: String(item.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`,
     enabled: Boolean(item.enabled), sourceChatId: String(item.sourceChatId || '').trim().slice(0, 80), destinationChatId: String(item.destinationChatId || '').trim().slice(0, 80),
     mode: ['automatic', 'manual'].includes(item.mode) ? item.mode : 'automatic',
-    rules: [...new Set((Array.isArray(item.rules) ? item.rules : []).filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)))]
+    rules: normalizeChannelSyncRules(item.rules)
   })).filter(item => /^-?\d+$/u.test(item.sourceChatId) && /^-?\d+$/u.test(item.destinationChatId) && item.sourceChatId !== item.destinationChatId).slice(-50);
   if (!out.channelSyncConnections.length && out.channelSync.sourceChatId && out.channelSync.destinationChatId && out.channelSync.sourceChatId !== out.channelSync.destinationChatId) {
-    const legacyRules = [...new Set((Array.isArray(out.channelSync.rules) ? out.channelSync.rules : []).filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)))];
+    const legacyRules = normalizeChannelSyncRules(out.channelSync.rules);
     out.channelSyncConnections.push({ id: 'sync-1', ...out.channelSync, rules: legacyRules });
   }
   if (!out.affiliateSync || typeof out.affiliateSync !== 'object' || Array.isArray(out.affiliateSync)) out.affiliateSync = { lastSyncAt: null, lastError: null, total: 0 };
@@ -4675,7 +4675,7 @@ app.get('/api/channel-sync', (_req, res) => {
 app.put('/api/channel-sync', (req, res) => {
   const supplied = Array.isArray(req.body?.connections) ? req.body.connections : [];
   if (supplied.length > 50) return res.status(400).json({ error: 'Maximum 50 connexions CHANNEL SYNC.' });
-  const connections = supplied.map((item, index) => ({ id: String(item?.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`, enabled: Boolean(item?.enabled), sourceChatId: String(item?.sourceChatId || '').trim(), destinationChatId: String(item?.destinationChatId || '').trim(), mode: String(item?.mode || 'automatic'), rules: [...new Set((Array.isArray(item?.rules) ? item.rules : []).filter(key => CHANNEL_SYNC_RULE_KEYS.includes(key)))] }));
+  const connections = supplied.map((item, index) => ({ id: String(item?.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`, enabled: Boolean(item?.enabled), sourceChatId: String(item?.sourceChatId || '').trim(), destinationChatId: String(item?.destinationChatId || '').trim(), mode: String(item?.mode || 'automatic'), rules: normalizeChannelSyncRules(item?.rules) }));
   if (connections.some(item => !/^-?\d+$/u.test(item.sourceChatId) || !/^-?\d+$/u.test(item.destinationChatId) || item.sourceChatId === item.destinationChatId || !['automatic', 'manual'].includes(item.mode))) return res.status(400).json({ error: 'Chaque connexion doit avoir deux canaux/groupes différents et un mode valide.' });
   if (new Set(connections.map(item => `${item.sourceChatId}:${item.destinationChatId}`)).size !== connections.length) return res.status(400).json({ error: 'Cette connexion existe déjà.' });
   data.channelSyncConnections = connections;
