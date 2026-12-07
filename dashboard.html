@@ -1548,6 +1548,27 @@ $('#histList').addEventListener('click',async e=>{
 });
 
 /* ============ Réglages ============ */
+async function loadSettingsTargets(){
+ try{
+  const result=await api('/api/settings/channels');
+  const select=$('#settingsTargetChannels'),selected=new Set((result.selectedIds||[]).map(String));
+  const chats=(result.chats||[]).filter(chat=>['channel','supergroup','groupe','group'].includes(String(chat.type||'').toLowerCase()));
+  select.innerHTML=chats.length?chats.map(chat=>'<option value="'+esc(chat.id)+'">'+esc(chat.name||('Canal '+chat.id))+' · '+esc(chat.type||'canal')+'</option>').join(''):'<option disabled value="">Aucun canal connu — connecte Telegram et actualise la liste.</option>';
+  [...select.options].forEach(option=>{option.selected=selected.has(option.value);});
+  $('#settingsScopeCount').textContent=selected.size?selected.size+' canal(aux) ciblé(s)':'Tous les canaux';
+  $('#settingsScopeHint').textContent=selected.size?'Les réglages enregistrés seront propres aux canaux sélectionnés.':'Aucune sélection = paramètres globaux actuels.';
+ }catch(error){$('#settingsScopeHint').textContent='Chargement impossible : '+error.message;}
+}
+$('#saveSettingsTargets').addEventListener('click',async()=>{
+ const channelIds=[...$('#settingsTargetChannels').selectedOptions].map(option=>option.value);
+ try{await api('/api/settings/channels',{method:'PUT',body:JSON.stringify({channelIds})});toast(channelIds.length?'Ciblage des canaux enregistré.':'Retour aux paramètres globaux.','ok');await loadCore();await loadSettingsTargets();}
+ catch(error){toast(error.message,'bad');}
+});
+$('#refreshSettingsChannels').addEventListener('click',async()=>{
+ try{await post('/api/channel-sync/resender/chats',{});await loadSettingsTargets();toast('Liste Telegram actualisée.','ok');}
+ catch(error){toast('Impossible d’actualiser : '+error.message,'bad');}
+});
+
 let ruleKey='bannedWords',fmtDirty=false;
 const SW_CONFIRM={cleanLinks:'Retirer les liens du texte peut supprimer tes liens d’affiliation dans les posts. Activer quand même ?',blockLinks:'Bloquer les liens supprime les publications qui en contiennent (sauf domaines autorisés). Vérifie que ton domaine d’affiliation est dans « Domaines autorisés ». Activer quand même ?'};
 function renderSettings(){
@@ -2419,7 +2440,7 @@ function showTab(name){
  replayNums($('#tab-'+name));
  if(name==='publications')loadManual();
  if((name==='affiliate'||name==='forecast')&&!affiliateLoaded)loadAffiliate();
- if(name==='settings'){loadChannelSync();loadGroupModeration();loadHacooAutoAppend();}
+ if(name==='settings'){loadChannelSync();loadGroupModeration();loadHacooAutoAppend();loadSettingsTargets();}
 }
 $('#tabbar').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(b)showTab(b.dataset.tab);});
 $('#refreshBtn').addEventListener('click',()=>{loadCore(true);if(S.tab==='affiliate'||S.tab==='forecast')loadAffiliate();});
@@ -2455,7 +2476,7 @@ setInterval(()=>{if(!document.hidden&&!$('#backdrop').classList.contains('open')
 // de 5 minutes est activée uniquement par le bouton dédié.
 const first=(location.hash||'').slice(1);
 if(TABS.includes(first)&&first!=='home')showTab(first);else{moveInd();}
-loadCore().then(()=>{if(S.tab==='publications')loadManual();if(S.tab==='settings'){loadChannelSync();loadHacooAutoAppend();}});
+loadCore().then(()=>{if(S.tab==='publications')loadManual();if(S.tab==='settings'){loadChannelSync();loadHacooAutoAppend();loadSettingsTargets();}});
 if(S.tab!=='affiliate')loadAffiliate();
 </script>
 </body>
