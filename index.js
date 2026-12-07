@@ -2729,12 +2729,21 @@ async function captureManualPublication(ctx, messages) {
   // et options de formatage, pas seulement le format visuel.
   for (const message of savedMessages) {
     const original = msgText(message);
-    const transformed = transformPublicationText(original, message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice ? 1024 : 4096, message.entities || message.caption_entities || []);
-    if (transformed === original) continue;
-    if (message.text !== undefined || (!message.caption && !message.photo && !message.video && !message.document)) message.text = transformed;
-    else message.caption = transformed;
-    delete message.entities;
-    delete message.caption_entities;
+    const sourceEntities = message.entities || message.caption_entities || [];
+    const transformed = transformPublicationText(original, message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice ? 1024 : 4096, sourceEntities);
+    const transformedEntities = publicationEntities(transformed, sourceEntities.filter(entity => entity?.type === 'text_link'));
+    const textChanged = transformed !== original;
+    const entitiesChanged = JSON.stringify(transformedEntities) !== JSON.stringify(sourceEntities);
+    if (!textChanged && !entitiesChanged) continue;
+    if (message.text !== undefined || (!message.caption && !message.photo && !message.video && !message.document)) {
+      message.text = transformed;
+      message.entities = transformedEntities;
+      delete message.caption_entities;
+    } else {
+      message.caption = transformed;
+      message.caption_entities = transformedEntities;
+      delete message.entities;
+    }
   }
   const formattedText = manualPublicationText(savedMessages);
   const item = {
