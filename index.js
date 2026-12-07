@@ -1984,26 +1984,32 @@ async function processMessages(ctx, messages, options = {}) {
   ) {
     for (const message of messages) {
       const original = msgText(message);
-      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, message.entities || message.caption_entities || []);
+      const originalEntities = message.entities || message.caption_entities || [];
+      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities);
+      const changedEntities = publicationEntities(changed, originalEntities);
+      const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
 
-      if (changed !== original) {
+      if (changed !== original || entitiesChanged) {
         try {
           if (message.text) {
             await ctx.api.editMessageText(
               message.chat.id,
               message.message_id,
               changed,
-              { entities: publicationEntities(changed, message.entities || message.caption_entities || []) }
+              { entities: changedEntities }
             );
             message.text = changed;
+            message.entities = changedEntities;
+            delete message.caption_entities;
           } else if (message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice) {
             await ctx.api.editMessageCaption(
               message.chat.id,
               message.message_id,
-              { caption: changed, caption_entities: publicationEntities(changed, message.caption_entities || message.entities || []) }
+              { caption: changed, caption_entities: changedEntities }
             );
             message.caption = changed;
-            delete message.caption_entities;
+            message.caption_entities = changedEntities;
+            delete message.entities;
           }
 
           cleaned = true;
