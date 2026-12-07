@@ -4424,9 +4424,9 @@ app.post('/api/manual-publications/queue-all', (req, res) => {
     const target = String(req.body?.targetChannel || CHANNEL_ID);
     if (!registry.channels.some(channel => channel.id === target && channel.enabled)) return res.status(400).json({ error: 'Le canal cible n’est pas activé dans le registre de canaux.' });
     const allSchedules = listSchedules(__dirname);
-    const existingSchedules = allSchedules.filter(row => ['scheduled', 'sending', 'uncertain'].includes(row.status));
-    const latestExistingAt = Math.max(0, ...existingSchedules.map(row => Date.parse(row.scheduledAt) || 0));
-    const firstAt = Math.max(Date.now() + 2 * 60 * 1000, latestExistingAt ? latestExistingAt + 5 * 60 * 1000 : 0);
+    // Démarrage quasi immédiat : le worker envoie ensuite une publication à la fois
+    // avec un espacement court pour respecter les limites Telegram.
+    const firstAt = Date.now() + 1500;
     const existingSourceIds = new Map(allSchedules.filter(row => row.sourceManualId && row.status !== 'cancelled').map(row => [String(row.sourceManualId), row]));
     const inputs = [], skipped = [], eligibleHashes = [...(data.publishedHashes || [])];
     let nextAt = firstAt, recoveredExisting = false;
@@ -4469,7 +4469,7 @@ app.post('/api/manual-publications/queue-all', (req, res) => {
         if (type && fileId) media.push({ type, fileId, caption: String(message.caption || '').slice(0, 1024) });
       }
       inputs.push({ text, media, sourceManualId: item.id, targetChannel: target, scheduledAt: new Date(nextAt).toISOString() });
-      nextAt += 5 * 60 * 1000;
+      nextAt += 1100;
     }
     if (!inputs.length) {
       if (recoveredExisting) saveNow();
@@ -5309,7 +5309,7 @@ setInterval(async () => {
     }
   } catch (error) { noteError(error); }
   finally { scheduledWorkRunning = false; }
-}, 15000);
+}, 1000);
 
 // Surveillance périodique : une panne temporaire déclenche une alerte limitée en fréquence.
 setInterval(async () => {

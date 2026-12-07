@@ -756,7 +756,7 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
       <div class="kpi c4 ok"><div class="kpi-top"><span class="kpi-ic"><svg class="ic"><use href="#i-check"/></svg></span><span class="kpi-l">Publiées</span></div><div class="kpi-v" id="manualKpiPublished">0</div></div>
       <div class="kpi c4 bad"><div class="kpi-top"><span class="kpi-ic"><svg class="ic"><use href="#i-alert"/></svg></span><span class="kpi-l">En échec</span></div><div class="kpi-v" id="manualKpiFailed">0</div></div>
     </div>
-    <div class="row between wrap"><h3>Publications en attente <span class="pcount" id="manualPendingCount">0</span></h3><div class="manual-actions"><button class="btn sm primary" id="queueAllManual" type="button">Tout publier dans la file d’attente</button><button class="btn sm" id="selectAllManual" type="button">Tout sélectionner</button><button class="btn sm" id="clearManualSelection" type="button">Désélectionner</button><button class="btn sm" id="refreshManual" type="button"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button></div></div><div class="row between wrap" id="manualBulkBar" hidden><span class="small muted" id="manualSelectedCount">0 sélectionnée(s)</span><button class="btn sm danger" id="deleteSelectedManual" type="button">Supprimer la sélection</button></div>
+    <div class="row between wrap"><h3>Publications en attente <span class="pcount" id="manualPendingCount">0</span></h3><div class="manual-actions"><button class="btn sm primary" id="queueAllManual" type="button">Tout publier maintenant</button><button class="btn sm" id="selectAllManual" type="button">Tout sélectionner</button><button class="btn sm" id="clearManualSelection" type="button">Désélectionner</button><button class="btn sm" id="refreshManual" type="button"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button></div></div><div class="row between wrap" id="manualBulkBar" hidden><span class="small muted" id="manualSelectedCount">0 sélectionnée(s)</span><button class="btn sm danger" id="deleteSelectedManual" type="button">Supprimer la sélection</button></div>
     <div id="manualPendingList" class="list cols2"></div>
     <div class="set-title">Ajoutées à la file programmée</div>
     <div id="manualQueueStatus" class="small muted" role="status" aria-live="polite"></div>
@@ -1097,13 +1097,13 @@ $('#refreshManual').addEventListener('click',loadManual);
 $('#queueAllManual').addEventListener('click',async()=>{
  const eligible=manualItems.filter(item=>item.status==='pending');
  if(!eligible.length)return toast('Aucune publication éligible à ajouter à la file.','bad');
- if(!await confirmSheet(`Ajouter les ${eligible.length} publication(s) en attente à la file programmée ? Elles seront conservées dans leur ordre actuel, espacées de 5 minutes, avec le premier envoi dans environ 2 minutes. Rien ne sera envoyé immédiatement.`,{title:'Tout ajouter à la file',ok:'Ajouter à la file'}))return;
+ if(!await confirmSheet(`Envoyer maintenant les ${eligible.length} publication(s) en attente ? Elles partiront dans leur ordre actuel, à environ une seconde d’intervalle pour respecter les limites Telegram.`,{title:'Tout publier maintenant',ok:'Publier tout'}))return;
  const button=$('#queueAllManual');
  await busy(button,'Ajout…',async()=>{
   try{
    const result=await post('/api/manual-publications/queue-all');
    const skipped=Number(result.skipped?.length||0);
-   toast(`${result.queued} publication(s) ajoutée(s) à la file${skipped?` · ${skipped} ignorée(s)`:''}.`,'ok');
+   toast(`${result.queued} publication(s) lancée(s)${skipped?` · ${skipped} ignorée(s)`:''}. Envoi rapide en cours.`,'ok');
    manualSelectedIds.clear();await Promise.all([loadManual(),loadCore()]);
   }catch(error){toast(error.message,'bad');}
  });

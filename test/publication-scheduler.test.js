@@ -14,15 +14,21 @@ test('recovers sending state to uncertain, not queued', () => {
  assert.equal(recoverSendingSchedules(root),1); assert.equal(listSchedules(root)[0].status,'uncertain'); fs.rmSync(root,{recursive:true,force:true});
 });
 
-test('sends a due scheduled publication through Telegram and persists sent state', async () => {
+test('sends due publications one at a time so the dispatcher can apply a safe short interval', async () => {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hacoo-sched-due-'));
  const dir=path.join(root,'workspace'); fs.mkdirSync(dir,{recursive:true});
- const row={id:'due-1',status:'scheduled',scheduledAt:new Date(Date.now()-1000).toISOString(),text:'Publication programmée sans doublon',contentHash:'hash-due',targetChannel:'-1001',attempts:0,sentMessageIds:[]};
- fs.writeFileSync(path.join(dir,'scheduled-publications.json'),JSON.stringify([row]));
+ const rows=[
+  {id:'due-1',status:'scheduled',scheduledAt:new Date(Date.now()-1000).toISOString(),text:'Première publication',contentHash:'hash-due-1',targetChannel:'-1001',attempts:0,sentMessageIds:[]},
+  {id:'due-2',status:'scheduled',scheduledAt:new Date(Date.now()-500).toISOString(),text:'Deuxième publication',contentHash:'hash-due-2',targetChannel:'-1001',attempts:0,sentMessageIds:[]}
+ ];
+ fs.writeFileSync(path.join(dir,'scheduled-publications.json'),JSON.stringify(rows));
  const calls=[]; const bot={api:{sendMessage:async(channel,text,options)=>{calls.push({channel,text,options});return{message_id:42};}}};
  const data={publishedHashes:[]};
  const result=await processDueSchedules({rootDir:root,bot,data,allowedChannels:['-1001']});
- const saved=JSON.parse(fs.readFileSync(path.join(dir,'scheduled-publications.json'),'utf8'))[0];
- assert.equal(result.changed,true); assert.equal(calls.length,1); assert.equal(calls[0].channel,'-1001'); assert.equal(saved.status,'sent'); assert.deepEqual(saved.sentMessageIds,[42]);
+ const saved=JSON.parse(fs.readFileSync(path.join(dir,'scheduled-publications.json'),'utf8'));
+ assert.equal(result.changed,true); assert.equal(calls.length,1); assert.equal(calls[0].channel,'-1001'); assert.equal(saved[0].status,'sent'); assert.deepEqual(saved[0].sentMessageIds,[42]); assert.equal(saved[1].status,'scheduled');
+ const second=await processDueSchedules({rootDir:root,bot,data,allowedChannels:['-1001']});
+ const finalRows=JSON.parse(fs.readFileSync(path.join(dir,'scheduled-publications.json'),'utf8'));
+ assert.equal(second.changed,true); assert.equal(calls.length,2); assert.equal(finalRows[1].status,'sent');
  fs.rmSync(root,{recursive:true,force:true});
 });
