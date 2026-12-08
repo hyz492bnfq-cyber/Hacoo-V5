@@ -808,7 +808,7 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
 
    <section class="tab" id="tab-settings" aria-label="Paramètres">
 <div class="card stack" style="margin-bottom:16px">
- <div class="row between wrap"><div><b>Profil de canal</b><p class="small muted">Le profil sélectionné détermine le canal de destination proposé dans CHANNEL SYNC.</p></div><select id="channelProfileSelect" aria-label="Profil de canal" style="min-width:170px;max-width:100%"><option value="all">Tous les canaux</option></select></div>
+ <div class="row between wrap"><div><b>Profil de canal</b><p class="small muted">Les réglages de publication et de mise en forme sont indépendants pour chaque canal sélectionné.</p></div><select id="channelProfileSelect" aria-label="Profil de canal" style="min-width:170px;max-width:100%"><option value="all">Tous les canaux</option></select></div>
 </div>
 <div class="set-title">Publication et mise en forme</div>
 <div class="set-cols">
@@ -1260,10 +1260,11 @@ async function loadChannelSync(){
    return loadChannelSync();
   }
   syncState=sync;resenderState=r;renderChannelSync();
+  if(channelFormatProfileId!==channelSyncProfileId||!channelFormatState)await loadChannelFormat();
   if($('#channelPurgeSelect'))await loadPurgeChannels();
  }catch(e){$('#syncNote').textContent=e.message;}
 }
-$('#channelProfileSelect').addEventListener('change',()=>{channelSyncProfileId=$('#channelProfileSelect').value||'all';store('channelSyncProfileId',channelSyncProfileId);loadChannelSync();});
+$('#channelProfileSelect').addEventListener('change',()=>{channelSyncProfileId=$('#channelProfileSelect').value||'all';store('channelSyncProfileId',channelSyncProfileId);channelFormatState=null;loadChannelFormat();loadChannelSync();});
 $('#addSync').addEventListener('click',()=>{
  if(channelSyncProfileId==='all'){toast('Sélectionne d’abord un profil de destination en haut des paramètres.','bad');return;}
  const profile=(syncState.profiles||[]).find(p=>String(p.id)===String(channelSyncProfileId));
@@ -1685,22 +1686,24 @@ $('#histList').addEventListener('click',async e=>{
 });
 
 /* ============ Réglages ============ */
-let ruleKey='bannedWords',fmtDirty=false;
+let ruleKey='bannedWords',fmtDirty=false,channelFormatState=null,channelFormatProfileId='all';
 const SW_CONFIRM={cleanLinks:'Retirer les liens du texte peut supprimer tes liens d’affiliation dans les posts. Activer quand même ?',blockLinks:'Bloquer les liens supprime les publications qui en contiennent (sauf domaines autorisés). Vérifie que ton domaine d’affiliation est dans « Domaines autorisés ». Activer quand même ?'};
+function activeFormatSettings(){return channelFormatState?.settings||st();}
+async function loadChannelFormat(){try{const profileId=channelSyncProfileId||'all';channelFormatState=await api('/api/channel-format?profileChannelId='+encodeURIComponent(profileId));channelFormatProfileId=profileId;fmtDirty=false;renderSettings();}catch(error){toast('Chargement de la mise en forme impossible : '+error.message,'bad');}}
 function renderSettings(){
  if(!S.state)return;
- const s=st(),r=rt();
- $$('.sw[data-setting]').forEach(b=>{const on=Boolean(s[b.dataset.setting]);b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));});
+ const s=st(),r=rt(),f=activeFormatSettings();
+ $('.sw[data-setting]').forEach(b=>{const key=b.dataset.setting;const on=Boolean(['formatEnabled','formatFooterEnabled'].includes(key)?f[key]:s[key]);b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));});
  $('#windowMinutes').value=String(s.windowMinutes||15);
  $('#duplicateMode').value=s.duplicateMode||'similar';
  $('#similarityThreshold').value=Math.round(Number(s.similarityThreshold||.72)*100);
  $('#thresholdLabel').textContent=$('#similarityThreshold').value+' %';
  $('#retentionDays').value=String(s.retentionDays||30);
  if(!fmtDirty){
-  $('#formatTitlePrefix').value=String(s.formatTitlePrefix??'🛍️ ');$('#formatTitleSuffix').value=String(s.formatTitleSuffix??' 🤩‼️');
-  $('#formatPromoCode').value=String(s.formatPromoCode??'M2REPS');$('#formatLinkPrefix').value=String(s.formatLinkPrefix??'👉🏼 ');
-  $('#formatCouponTemplate').value=String(s.formatCouponTemplate??'-15% coupon : {code} 🎁');$('#formatFooterText').value=String(s.formatFooterText??'ℹ️ Lien affilié · Commission possible · Authenticité à vérifier auprès du vendeur.');
-  $('#formatCouponLinkSpacing').value=String(s.formatCouponLinkSpacing??0);$('#formatFooterSpacing').value=String(s.formatFooterSpacing??1);
+  $('#formatTitlePrefix').value=String(f.formatTitlePrefix??'🛍️ ');$('#formatTitleSuffix').value=String(f.formatTitleSuffix??' 🤩‼️');
+  $('#formatPromoCode').value=String(f.formatPromoCode??'M2REPS');$('#formatLinkPrefix').value=String(f.formatLinkPrefix??'👉🏼 ');
+  $('#formatCouponTemplate').value=String(f.formatCouponTemplate??'-15% coupon : {code} 🎁');$('#formatFooterText').value=String(f.formatFooterText??'ℹ️ Lien affilié · Commission possible · Authenticité à vérifier auprès du vendeur.');
+  $('#formatCouponLinkSpacing').value=String(f.formatCouponLinkSpacing??0);$('#formatFooterSpacing').value=String(f.formatFooterSpacing??1);
  }
  renderFormatPreview();
  const gem=r.geminiConfigured;
@@ -1711,7 +1714,7 @@ function renderSettings(){
  $('#s-clean').textContent=`${on(['cleanHashtags','cleanLinks','cleanMentions','cleanEmojis','cleanEmptyLines'])} option(s) active(s)`;
  $('#s-content').textContent=[['allowText','Texte'],['allowPhotos','Photos'],['allowVideos','Vidéos'],['allowDocuments','Docs']].filter(x=>s[x[0]]).map(x=>x[1]).join(', ')||'Rien d’autorisé';
  $('#s-hacoo-links').textContent=s.hacooLinkReplacementEnabled?'Activé':'Désactivé';
- $('#s-format').textContent=s.formatEnabled?'Activée':'Désactivée';
+ $('#s-format').textContent=f.formatEnabled?'Activée':'Désactivée';
  const rl=S.state.rules||{};$('#s-rules').textContent=`${['bannedWords','blockedPhrases','blockedDomains','allowedDomains'].reduce((n,k)=>n+(rl[k]||[]).length,0)} entrée(s)`;
  const reps=rl.textReplacements||[];$('#s-replacements').textContent=reps.length?`${reps.filter(r=>r.enabled!==false).length} activé(s) sur ${reps.length}`:'Désactivé';
  $('#s-data').textContent=`Historique ${s.retentionDays||30} jours`;
@@ -1748,7 +1751,12 @@ function renderFormatPreview(){
 ['formatTitlePrefix','formatTitleSuffix','formatPromoCode','formatLinkPrefix','formatCouponTemplate','formatFooterText'].forEach(id=>$('#'+id).addEventListener('input',()=>{fmtDirty=true;renderFormatPreview();}));
 ['formatCouponLinkSpacing','formatFooterSpacing'].forEach(id=>$('#'+id).addEventListener('change',()=>{fmtDirty=true;renderFormatPreview();}));
 $('#saveFormat').addEventListener('click',e=>busy(e.currentTarget,'Enregistrement…',async()=>{
- try{await saveSettings({formatTitlePrefix:$('#formatTitlePrefix').value,formatTitleSuffix:$('#formatTitleSuffix').value,formatPromoCode:$('#formatPromoCode').value,formatLinkPrefix:$('#formatLinkPrefix').value,formatCouponTemplate:$('#formatCouponTemplate').value,formatFooterText:$('#formatFooterText').value,formatCouponLinkSpacing:Number($('#formatCouponLinkSpacing').value),formatFooterSpacing:Number($('#formatFooterSpacing').value)},'Format enregistré ✓');fmtDirty=false;renderSettings();}
+ try{
+  if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');
+  const settings={formatTitlePrefix:$('#formatTitlePrefix').value,formatTitleSuffix:$('#formatTitleSuffix').value,formatPromoCode:$('#formatPromoCode').value,formatLinkPrefix:$('#formatLinkPrefix').value,formatCouponTemplate:$('#formatCouponTemplate').value,formatFooterText:$('#formatFooterText').value,formatCouponLinkSpacing:Number($('#formatCouponLinkSpacing').value),formatFooterSpacing:Number($('#formatFooterSpacing').value)};
+  const result=await api('/api/channel-format',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings})});
+  channelFormatState={profileChannelId:channelSyncProfileId,settings:{...activeFormatSettings(),...result.settings}};fmtDirty=false;toast('Format enregistré pour ce canal ✓','ok');renderSettings();
+ }
  catch(err){toast(err.message,'bad');}
 }));
 async function autoSave(patch){try{await saveSettings(patch,'Enregistré ✓');}catch(err){toast('Échec : '+err.message,'bad');await loadCore();}}
@@ -1757,8 +1765,14 @@ document.addEventListener('click',async e=>{
  const key=sw.dataset.setting,cur=Boolean(st()[key]);
  if(!cur&&SW_CONFIRM[key]&&!await confirmSheet(SW_CONFIRM[key],{title:'Attention',ok:'Activer',danger:true}))return;
  sw.disabled=true;S.state.settings[key]=!cur;renderSettings();
- try{await post('/api/settings',{[key]:!cur});toast('Enregistré ✓','ok');await loadCore();}
- catch(err){S.state.settings[key]=cur;renderSettings();toast('Échec : '+err.message,'bad');}
+ try{
+  if(['formatEnabled','formatFooterEnabled'].includes(key)){
+   if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');
+   const result=await api('/api/channel-format',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings:{[key]:!cur}})});
+   channelFormatState={profileChannelId:channelSyncProfileId,settings:{...activeFormatSettings(),...result.settings}};toast('Enregistré pour ce canal ✓','ok');renderSettings();
+  }else{await post('/api/settings',{[key]:!cur});toast('Enregistré ✓','ok');await loadCore();}
+ }
+ catch(err){if(!['formatEnabled','formatFooterEnabled'].includes(key))S.state.settings[key]=cur;renderSettings();toast('Échec : '+err.message,'bad');}
  finally{sw.disabled=false;}
 });
 $('#windowMinutes').addEventListener('change',e=>autoSave({windowMinutes:Number(e.target.value)}));
@@ -1823,15 +1837,15 @@ $('#openFormatAssistant').addEventListener('click',()=>{
    e.preventDefault();const inp=$('#fmInput',body),text=inp.value.trim();if(!text)return;
    fmtChat.push({role:'user',content:text});inp.value='';paint();const sb=$('button[type=submit]',body);sb.disabled=true;
    try{
-    const r=await post('/api/assistant/chat',{messages:fmtChat.filter(m=>!m.err).slice(-8)},{timeout:60000});
+    const r=await post('/api/assistant/chat',{profileChannelId:channelSyncProfileId,messages:fmtChat.filter(m=>!m.err).slice(-8)},{timeout:60000});
     fmtChat.push({role:'assistant',content:String(r.reply||'Voici ma proposition.')});fmtPatch=r.settingsPatch||null;
-    if(fmtPatch){const p={...st(),...fmtPatch};const coupon=String(p.formatCouponTemplate||'').replace(/\{code\}/gi,String(p.formatPromoCode||'M2REPS'));$('#fmPropText',body).textContent=`${p.formatTitlePrefix||''}NOM DU PRODUIT${p.formatTitleSuffix||''}\n${coupon}\n\n${p.formatLinkPrefix||''}[lien conservé]`;$('#fmProp',body).classList.remove('hidden');}
+    if(fmtPatch){const p={...st(),...activeFormatSettings(),...fmtPatch};const coupon=String(p.formatCouponTemplate||'').replace(/\{code\}/gi,String(p.formatPromoCode||'M2REPS'));$('#fmPropText',body).textContent=`${p.formatTitlePrefix||''}NOM DU PRODUIT${p.formatTitleSuffix||''}\n${coupon}\n\n${p.formatLinkPrefix||''}[lien conservé]`;$('#fmProp',body).classList.remove('hidden');}
     else $('#fmProp',body).classList.add('hidden');
    }catch(err){fmtChat.push({role:'assistant',content:'Erreur : '+err.message,err:true});}
    finally{sb.disabled=false;paint();}
   });
   $('#fmApply',body).addEventListener('click',async e=>busy(e.currentTarget,'Application…',async()=>{
-   try{await post('/api/assistant/apply',{settingsPatch:fmtPatch});fmtPatch=null;fmtDirty=false;toast('Format appliqué ✓','ok');await loadCore();closeSheet();}catch(err){toast(err.message,'bad');}
+   try{if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');await post('/api/assistant/apply',{profileChannelId:channelSyncProfileId,settingsPatch:fmtPatch});fmtPatch=null;fmtDirty=false;await loadChannelFormat();toast('Format appliqué à ce canal ✓','ok');closeSheet();}catch(err){toast(err.message,'bad');}
   }));
   $('#fmDismiss',body).addEventListener('click',()=>{fmtPatch=null;$('#fmProp',body).classList.add('hidden');});
  });
