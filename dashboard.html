@@ -1766,13 +1766,13 @@ document.addEventListener('click',async e=>{
  if(!cur&&SW_CONFIRM[key]&&!await confirmSheet(SW_CONFIRM[key],{title:'Attention',ok:'Activer',danger:true}))return;
  sw.disabled=true;S.state.settings[key]=!cur;renderSettings();
  try{
-  if(['formatEnabled','formatFooterEnabled'].includes(key)){
+  if(['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)){
    if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');
    const result=await api('/api/channel-format',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings:{[key]:!cur}})});
    channelFormatState={profileChannelId:channelSyncProfileId,settings:{...activeFormatSettings(),...result.settings}};toast('Enregistré pour ce canal ✓','ok');renderSettings();
   }else{await post('/api/settings',{[key]:!cur});toast('Enregistré ✓','ok');await loadCore();}
  }
- catch(err){if(!['formatEnabled','formatFooterEnabled'].includes(key))S.state.settings[key]=cur;renderSettings();toast('Échec : '+err.message,'bad');}
+ catch(err){if(!['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key))S.state.settings[key]=cur;renderSettings();toast('Échec : '+err.message,'bad');}
  finally{sw.disabled=false;}
 });
 $('#windowMinutes').addEventListener('change',e=>autoSave({windowMinutes:Number(e.target.value)}));
