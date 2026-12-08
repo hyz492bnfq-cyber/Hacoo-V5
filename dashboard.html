@@ -1132,7 +1132,7 @@ function validateAffiliateLink(link){if(!link)return null;if(link.length>2000)th
 $('#manualModeSwitch').addEventListener('click',async()=>{
  const on=!Boolean(S.state?.settings?.manualPublicationMode);
  if(on&&!confirm('Activer le mode manuel ? Les prochains messages entrants seront sauvegardés puis supprimés du canal.'))return;
- try{await post('/api/settings',{manualPublicationMode:on});toast(on?'Mode publication manuelle activé.':'Mode publication manuelle désactivé.','ok');await loadCore();await loadManual();}
+ try{await post('/api/settings',{profileChannelId:channelSyncProfileId,manualPublicationMode:on});toast(on?'Mode publication manuelle activé pour ce canal.':'Mode publication automatique rétabli pour ce canal.','ok');await loadCore();await loadManual();}
  catch(e){toast(e.message,'bad');}
 });
 $('#refreshManual').addEventListener('click',loadManual);
