@@ -2953,9 +2953,9 @@ async function publishManualPublication(item) {
         else if (m.video) sent = await bot.api.sendVideo(destinationChatId, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.document) sent = await bot.api.sendDocument(destinationChatId, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.animation) sent = await bot.api.sendAnimation(destinationChatId, m.animation.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.audio) sent = await bot.api.sendAudio(CHANNEL_ID, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.voice) sent = await bot.api.sendVoice(CHANNEL_ID, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.sticker) sent = await bot.api.sendSticker(CHANNEL_ID, m.sticker.file_id);
+        else if (m.audio) sent = await bot.api.sendAudio(destinationChatId, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.voice) sent = await bot.api.sendVoice(destinationChatId, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.sticker) sent = await bot.api.sendSticker(destinationChatId, m.sticker.file_id);
         else if (index === 0) sent = await bot.api.sendMessage(destinationChatId, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
         if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
       }
