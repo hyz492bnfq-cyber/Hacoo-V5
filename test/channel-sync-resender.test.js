@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { copyRecent, republish, messageId, listChats } = require('../lib/channel-sync-resender');
+const { copyRecent, republish, messageId, listChats, watchConnections, chatId } = require('../lib/channel-sync-resender');
 
 test('Resender récupère les dernières publications et traite un album comme une publication', async () => {
   const sent = [];
@@ -228,4 +228,39 @@ test('Resender attend les transformations asynchrones pour les publications simp
 
   assert.equal(sent[0].message, 'RÈGLE: publication texte');
   assert.equal(sent[1].caption, 'RÈGLE: publication album');
+});
+
+
+test('Resender normalise les identifiants Telegram de canaux et de groupes', () => {
+  assert.equal(chatId({ peerId: { className: 'PeerChannel', channelId: 778899n } }), '-100778899');
+  assert.equal(chatId({ peerId: { className: 'PeerChat', chatId: 4455n } }), '-4455');
+  assert.equal(chatId({ chatId: '-100778899' }), '-100778899');
+});
+
+test('Resender surveille les messages entrants, sortants et albums sans double-dispatch', async () => {
+  const handlers = [];
+  const delivered = [];
+  watchConnections(
+    { addEventHandler(handler) { handlers.push(handler); } },
+    () => [{ id: 'sync-1', enabled: true, sourceChatId: '-10055', destinationChatId: '-10066' }],
+    async (connection, messages) => delivered.push({ connection: connection.id, ids: messages.map(message => message.id) }),
+    error => { throw error; }
+  );
+  assert.equal(handlers.length, 2);
+  const outgoing = { id: 101, peerId: { className: 'PeerChannel', channelId: 55n }, message: 'post', out: true };
+  await handlers[0]({ message: outgoing });
+  await handlers[0]({ message: outgoing });
+  await handlers[0]({ message: { ...outgoing, id: 102, groupedId: 7n } });
+  await handlers[1]({ messages: [
+    { id: 102, peerId: { className: 'PeerChannel', channelId: 55n }, groupedId: 7n, message: 'album' },
+    { id: 103, peerId: { className: 'PeerChannel', channelId: 55n }, groupedId: 7n, message: '' }
+  ] });
+  await handlers[1]({ messages: [
+    { id: 102, peerId: { className: 'PeerChannel', channelId: 55n }, groupedId: 7n, message: 'album' },
+    { id: 103, peerId: { className: 'PeerChannel', channelId: 55n }, groupedId: 7n, message: '' }
+  ] });
+  assert.deepEqual(delivered, [
+    { connection: 'sync-1', ids: [101] },
+    { connection: 'sync-1', ids: [102, 103] }
+  ]);
 });
