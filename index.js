@@ -414,27 +414,18 @@ if (Number(data.channelProfileSettingsVersion || 0) < 1) {
 }
 
 function trimHistory() {
-  const cutoff =
-    Date.now() - Number(data.retentionDays || 30) * 86400000;
-
+  const now = Date.now();
+  const cutoffFor = item => now - Number((item?.chatId ? channelProfileSettingsFor(item.chatId).retentionDays : data.retentionDays) || 30) * 86400000;
   for (const key of ['deletions', 'duplicateHistory', 'history']) {
-    data[key] = (data[key] || [])
-      .filter(item => {
-        const timestamp = Date.parse(
-          item.time || item.createdAt || 0
-        );
-
-        return timestamp >= cutoff;
-      })
-      .slice(-MAX_HISTORY);
+    data[key] = (data[key] || []).filter(item => {
+      const timestamp = Date.parse(item.time || item.createdAt || 0);
+      return timestamp >= cutoffFor(item);
+    }).slice(-MAX_HISTORY);
   }
-
-  data.aiEvents = (data.aiEvents || []).filter(item => Date.parse(item.time || item.createdAt || 0) >= cutoff).slice(-MAX_HISTORY);
-
+  const globalCutoff = now - Number(data.retentionDays || 30) * 86400000;
+  data.aiEvents = (data.aiEvents || []).filter(item => Date.parse(item.time || item.createdAt || 0) >= globalCutoff).slice(-MAX_HISTORY);
   for (const key of ['textSeen', 'imageHashes', 'albumSeen']) {
-    data[key] = (data[key] || [])
-      .filter(item => Number(item.time) >= cutoff)
-      .slice(-MAX_HISTORY);
+    data[key] = (data[key] || []).filter(item => Number(item.time) >= cutoffFor(item)).slice(-MAX_HISTORY);
   }
 }
 
@@ -2715,7 +2706,7 @@ function restorePersistentWork() {
       // les updates Telegram déjà en attente peuvent encore arriver.
       startedAt: Date.now(),
       lastMessageAt: Date.now(),
-      mode: record.mode === 'manual' || (!record.mode && data.manualPublicationMode) ? 'manual' : 'automatic',
+      mode: record.mode === 'manual' || (!record.mode && channelProfileSettingsFor(CHANNEL_ID).manualPublicationMode) ? 'manual' : 'automatic',
       attempts: Number(record.attempts || 0),
       state: record.state || 'collecting',
       lastError: record.lastError || null,
@@ -5112,7 +5103,7 @@ app.get('/api/state', (_req, res) => {
       geminiModels: geminiModelsInPriorityOrder().map(model => ({ model, ...(data.geminiModelState[model] || {}) })),
       aiEvents: (data.aiEvents || []).slice(-100).reverse(),
       channelId: CHANNEL_ID,
-      manualPublicationMode: Boolean(data.manualPublicationMode),
+      manualPublicationMode: Boolean(channelProfileSettingsFor(CHANNEL_ID).manualPublicationMode),
       manualPending: (data.manualPublications || []).length,
       manualPublished: (data.manualPublicationHistory || []).length
     },
