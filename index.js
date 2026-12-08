@@ -5205,7 +5205,7 @@ app.post('/api/rules', (req, res) => {
     const valueToAdd = String(value || '').trim().slice(0, 200);
     if (!valueToAdd) return res.status(400).json({ error: 'Valeur vide' });
     const normalized = list.includes('Domains')
-      ? valueToAdd.toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0]
+      ? valueToAdd.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]
       : valueToAdd;
     if (!next.some(item => String(item).toLowerCase() === normalized.toLowerCase())) next.push(normalized);
   }
