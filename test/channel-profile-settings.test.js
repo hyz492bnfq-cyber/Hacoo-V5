@@ -9,7 +9,7 @@ const {
 } = require('../lib/channel-profile-settings');
 
 const defaults = {
-  enabled: true, manualPublicationMode: false, hacooLinkReplacementEnabled: true,
+  enabled: true, botPaused: false, manualPublicationMode: false, hacooLinkReplacementEnabled: true,
   hashtags: false, dashLines: false, blockLinks: false, blockMentions: false, blockForwarded: false,
   cleanHashtags: false, cleanLinks: false, cleanMentions: false, cleanEmptyLines: false, cleanEmojis: false,
   duplicates: true, duplicateMode: 'similar', windowMinutes: 15, similarityThreshold: 0.72,
@@ -21,16 +21,18 @@ const defaults = {
 
 test('la migration conserve les anciens réglages uniquement sur le canal principal', () => {
   const data = {
-    ...defaults, enabled: false, manualPublicationMode: true, cleanLinks: true,
+    ...defaults, enabled: false, botPaused: true, manualPublicationMode: true, cleanLinks: true,
     bannedWords: ['interdit'], textReplacements: [{ find: 'A', replace: 'B', enabled: true }],
     channelProfileSettings: {}, channelProfileSettingsVersion: 0
   };
   migrateChannelProfileSettings(data, ['-1001', '-1002'], '-1001', defaults);
   assert.equal(data.channelProfileSettings['-1001'].enabled, false);
   assert.equal(data.channelProfileSettings['-1001'].manualPublicationMode, true);
+  assert.equal(data.channelProfileSettings['-1001'].botPaused, true);
   assert.deepEqual(data.channelProfileSettings['-1001'].bannedWords, ['interdit']);
   assert.equal(data.channelProfileSettings['-1002'].enabled, true);
   assert.equal(data.channelProfileSettings['-1002'].manualPublicationMode, false);
+  assert.equal(data.channelProfileSettings['-1002'].botPaused, false);
   assert.equal(data.channelProfileSettings['-1002'].cleanLinks, false);
   assert.deepEqual(data.channelProfileSettings['-1002'].bannedWords, []);
   assert.equal(data.channelProfileSettingsVersion, 1);
@@ -60,7 +62,8 @@ test('les mises à jour de profil sont validées et limitées aux paramètres au
     cleanLinks: true, manualPublicationMode: true, windowMinutes: 60,
     bannedWords: ['spam'], textReplacements: [{ find: 'A', replace: 'B', enabled: true }]
   });
-  assert.throws(() => validateChannelProfileSettingsPatch({ botPaused: true }, defaults), /Paramètres de canal|autorisé/);
+  assert.deepEqual(validateChannelProfileSettingsPatch({ botPaused: true }, defaults), { botPaused: true });
+  assert.throws(() => validateChannelProfileSettingsPatch({ globalBotPaused: true }, defaults), /Paramètre non autorisé/);
   assert.throws(() => validateChannelProfileSettingsPatch({ cleanLinks: 'true' }, defaults), /booléenne/);
   assert.throws(() => validateChannelProfileSettingsPatch({ windowMinutes: 2 }, defaults), /Fenêtre/);
   assert.equal(CHANNEL_PROFILE_SETTING_KEYS.includes('textReplacements'), true);
