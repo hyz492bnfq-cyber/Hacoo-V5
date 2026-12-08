@@ -884,6 +884,7 @@ function channelSyncRuleSettings(connection) {
 }
 function channelSyncShouldForward(messages, connection) {
   const settings = channelSyncRuleSettings(connection);
+  if (settings.enabled === false) return false;
   return !messages.some(message => moderationReason(toModerationMessage(message), settings));
 }
 async function transformChannelSyncText(text, maxLength, entities, connection) {
