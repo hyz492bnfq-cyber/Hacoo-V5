@@ -3482,7 +3482,7 @@ bot.command('reprise', async ctx => {
   resumeDeferredJobs();
 
   await ctx.reply(
-    data.enabled
+    channelProfileSettingsFor(CHANNEL_ID).enabled
       ? '▶️ Bot relancé.'
       : '▶️ Pause levée, mais le bot est désactivé dans le tableau de bord.'
   );
@@ -3495,7 +3495,7 @@ bot.command('status', async ctx => {
     `État : ${
       data.botPaused
         ? 'EN PAUSE'
-        : data.enabled
+        : channelProfileSettingsFor(CHANNEL_ID).enabled
           ? 'ACTIF'
           : 'DÉSACTIVÉ'
     }\nDernière activité : ${
@@ -4153,7 +4153,7 @@ app.get('/api/v6/status', (_req, res) => {
     controller: { mode: 'guarded', automaticProductionDeployment: false, reason: 'Le remplacement du processus actif nécessite un adaptateur de déploiement confirmé pour l’hébergeur.' },
     channels: { ok: channels.ok, enabled: channels.enabled, prepared: channels.prepared, active: channels.active, entries: channels.channels.map(({ id, name, enabled }) => ({ id, name, enabled })) },
     scheduler: { enabled: true, items: listSchedules(__dirname).length },
-    queue: { pending: (data.pendingJobs || []).length, paused: Boolean(data.botPaused || !data.enabled) },
+    queue: { pending: (data.pendingJobs || []).length, paused: Boolean(data.botPaused) },
     telegram: {
       lastOkAt: lastTelegramOk || null,
       lastHealthCheckAt: lastHealthCheck || null,
@@ -4285,7 +4285,7 @@ app.post('/api/v6/command', async (req, res) => {
   const plan = planSafeCommand(req.body?.command);
   if (!plan.ok) return res.status(400).json(plan);
   try {
-    if (plan.action === 'status') return res.json({ ok: true, action: plan.action, result: { version: '6.4.0', enabled: data.enabled, paused: data.botPaused, pendingJobs: (data.pendingJobs || []).length, autonomy: autonomyStatus(__dirname) } });
+    if (plan.action === 'status') return res.json({ ok: true, action: plan.action, result: { version: '6.4.0', enabled: channelProfileSettingsFor(CHANNEL_ID).enabled, paused: data.botPaused, pendingJobs: (data.pendingJobs || []).length, autonomy: autonomyStatus(__dirname) } });
     if (plan.action === 'health') return res.json({ ok: true, action: plan.action, result: forecastIncidents(data) });
     if (plan.action === 'list_schedules') return res.json({ ok: true, action: plan.action, result: listSchedules(__dirname) });
     if (plan.action === 'list_proposals') {
@@ -5200,7 +5200,7 @@ app.post('/api/settings', (req, res) => {
 
   trimHistory();
   saveData();
-  if (data.enabled && !data.botPaused) resumeDeferredJobs();
+  if (!data.botPaused) resumeDeferredJobs();
 
   res.json({ ok: true });
 });
