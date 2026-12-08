@@ -860,7 +860,7 @@ function channelFormatSettingsFor(profileId) {
   return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS) };
 }
 function channelProfileSettingsFor(profileId) {
-  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS), ...resolveChannelFormat(data, profileId, DEFAULTS) };
+  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS, CHANNEL_ID), ...resolveChannelFormat(data, profileId, DEFAULTS) };
 }
 function saveChannelProfileSettings(profileId, patch) {
   const id = String(profileId || '').trim();
@@ -868,7 +868,7 @@ function saveChannelProfileSettings(profileId, patch) {
   const profiles = channelSyncProfiles();
   if (!profiles.some(profile => String(profile.id) === id)) throw new Error('Le canal sélectionné est introuvable. Actualise la liste des canaux.');
   const safePatch = validateChannelProfileSettingsPatch(patch, DEFAULTS);
-  if (Number(data.channelProfileSettingsVersion || 0) < 1) migrateChannelProfileSettings(data, profiles.map(profile => profile.id), id, DEFAULTS);
+  if (Number(data.channelProfileSettingsVersion || 0) < 1) migrateChannelProfileSettings(data, profiles.map(profile => profile.id), profiles.some(profile => String(profile.id) === CHANNEL_ID) ? CHANNEL_ID : id, DEFAULTS);
   const current = resolveChannelProfileSettings(data, id, DEFAULTS);
   data.channelProfileSettings[id] = { ...current, ...safePatch };
   saveNow();
@@ -880,7 +880,7 @@ function saveChannelFormatSettings(profileId, patch) {
   const profiles = channelSyncProfiles();
   if (!profiles.some(profile => String(profile.id) === id)) throw new Error('Le canal sélectionné est introuvable. Actualise la liste des canaux.');
   const safePatch = validateChannelFormatPatch(patch);
-  if (Number(data.channelFormatSettingsVersion || 0) < 1) migrateChannelFormats(data, profiles.map(profile => profile.id), id, DEFAULTS);
+  if (Number(data.channelFormatSettingsVersion || 0) < 1) migrateChannelFormats(data, profiles.map(profile => profile.id), profiles.some(profile => String(profile.id) === CHANNEL_ID) ? CHANNEL_ID : id, DEFAULTS);
   const current = data.channelFormatSettings[id] && typeof data.channelFormatSettings[id] === 'object'
     ? data.channelFormatSettings[id]
     : resolveChannelFormat({ ...data, channelFormatSettingsVersion: 1 }, id, DEFAULTS);
