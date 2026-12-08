@@ -3029,10 +3029,12 @@ async function activeResenderClient() {
   if (!await resenderRuntime.client.checkAuthorization()) throw new Error('Session personnelle expirée : reconnecte-toi.');
   if (!resenderWatching) {
     watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => {
-      if (!channelSyncShouldForward(messages, connection)) return;
-      const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
-      await republishResender(resenderRuntime.client, connection.destinationChatId, messages, transformText);
-    }, error => console.error('Resender:', String(error?.message || error)));
+      if (connection.mode === 'manual') {
+        queueChannelSyncPost(connection, messages);
+        return;
+      }
+      await forwardChannelSyncAutomatically(resenderRuntime.client, connection, messages);
+    }, (error, connection) => console.error('Resender CHANNEL SYNC:', connection?.id || 'connexion inconnue', String(error?.message || error)));
     resenderWatching = true;
   }
   return resenderRuntime.client;
@@ -3171,11 +3173,151 @@ function rememberChannelSyncChat(chat) {
   saveNow();
 }
 function channelSyncConnections() { return data.channelSyncConnections || []; }
+function channelSyncProfiles() {
+  const registry = parseChannelRegistry();
+  const profiles = new Map((registry.channels || []).map(channel => [String(channel.id), { id: String(channel.id), name: String(channel.name || 'Canal'), type: 'canal' }]));
+  for (const connection of channelSyncConnections()) {
+    const id = String(connection.destinationChatId || '');
+    if (id && !profiles.has(id)) {
+      const known = (data.channelSyncChats || []).find(chat => String(chat.id) === id);
+      profiles.set(id, { id, name: String(known?.name || 'Canal de destination'), type: 'canal' });
+    }
+  }
+  if (!profiles.size && CHANNEL_ID) profiles.set(String(CHANNEL_ID), { id: String(CHANNEL_ID), name: 'Canal principal', type: 'canal' });
+  return [...profiles.values()];
+}
 function channelSyncSummary(item) {
-  return { id: item.id, status: item.status, text: item.text || '', receivedAt: item.receivedAt, sourceChatId: item.sourceChatId, sourceMessageIds: item.sourceMessageIds || [], messageCount: item.messages?.length || 0, lastError: item.lastError || null };
+  return {
+    id: item.id, deliveryKey: item.deliveryKey || null, connectionId: item.connectionId || null,
+    status: item.status, mode: item.mode || 'automatic', text: item.text || '',
+    receivedAt: item.receivedAt || item.createdAt || null, sentAt: item.sentAt || null,
+    sourceChatId: item.sourceChatId, destinationChatId: item.destinationChatId || null,
+    sourceMessageIds: item.sourceMessageIds || [], messageCount: Number(item.messageCount || item.messages?.length || 0),
+    lastError: item.lastError || null
+  };
+}
+function channelSyncDeliveryKey(connection, messages) {
+  const ids = (messages || []).map(message => Number(message?.id)).filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => a - b);
+  return ids.length ? `${connection.id || 'connection'}:${String(connection.sourceChatId)}:${ids.join('-')}` : '';
+}
+function channelSyncHasDelivery(key) {
+  return Boolean(key && ((data.channelSyncSeen || []).includes(key) ||
+    (data.channelSyncQueue || []).some(item => item.deliveryKey === key) ||
+    (data.channelSyncHistory || []).some(item => item.deliveryKey === key)));
+}
+function rememberChannelSyncDelivery(key) {
+  if (!key) return;
+  data.channelSyncSeen = [...new Set([...(data.channelSyncSeen || []), key])].slice(-10000);
+}
+function recordChannelSyncHistory(item) {
+  const rows = data.channelSyncHistory || [];
+  const index = rows.findIndex(row => row.deliveryKey && row.deliveryKey === item.deliveryKey);
+  if (index >= 0) rows[index] = { ...rows[index], ...item };
+  else rows.push(item);
+  data.channelSyncHistory = rows.slice(-500);
+}
+function channelSyncDefiniteFailure(error) {
+  const code = Number(error?.error_code || error?.code || error?.status || 0);
+  const message = String(error?.errorMessage || error?.description || error?.message || error);
+  return [400, 403, 404, 420, 429].includes(code) || /CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED|USER_BANNED_IN_CHANNEL|CHANNEL_PRIVATE|PEER_ID_INVALID|message is too long|caption is too long|FLOOD_WAIT/i.test(message);
+}
+function queueChannelSyncPost(connection, messages) {
+  const ordered = [...(messages || [])].filter(Boolean).sort((a, b) => Number(a.id) - Number(b.id));
+  const ids = ordered.map(message => Number(message.id)).filter(id => Number.isSafeInteger(id) && id > 0);
+  if (!ids.length) return false;
+  const deliveryKey = channelSyncDeliveryKey(connection, ordered);
+  if (channelSyncHasDelivery(deliveryKey)) return false;
+  if ((data.channelSyncQueue || []).length >= 500) throw new Error('File CHANNEL SYNC pleine (500 publications). Vide ou publie des éléments avant de continuer.');
+  const item = {
+    id: `syncq-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
+    deliveryKey, connectionId: String(connection.id || ''), mode: 'manual', status: 'pending',
+    sourceChatId: String(connection.sourceChatId), destinationChatId: String(connection.destinationChatId),
+    sourceMessageIds: ids, messageCount: ids.length, text: String(ordered.find(message => message.message)?.message || ''),
+    rules: normalizeChannelSyncRules(connection.rules), receivedAt: new Date().toISOString(), lastError: null
+  };
+  data.channelSyncQueue.push(item);
+  rememberChannelSyncDelivery(deliveryKey);
+  saveNow();
+  return true;
+}
+async function forwardChannelSyncAutomatically(client, connection, messages) {
+  const ordered = [...(messages || [])].filter(Boolean).sort((a, b) => Number(a.id) - Number(b.id));
+  const deliveryKey = channelSyncDeliveryKey(connection, ordered);
+  if (!deliveryKey || channelSyncHasDelivery(deliveryKey)) return;
+  const item = {
+    id: `syncauto-${Date.now()}-${crypto.randomBytes(5).toString('hex')}`,
+    deliveryKey, connectionId: String(connection.id || ''), mode: 'automatic', status: 'sending',
+    sourceChatId: String(connection.sourceChatId), destinationChatId: String(connection.destinationChatId),
+    sourceMessageIds: ordered.map(message => Number(message.id)), messageCount: ordered.length,
+    text: String(ordered.find(message => message.message)?.message || ''), receivedAt: new Date().toISOString()
+  };
+  rememberChannelSyncDelivery(deliveryKey);
+  recordChannelSyncHistory(item);
+  saveNow();
+  try {
+    if (!channelSyncShouldForward(ordered, connection)) {
+      item.status = 'filtered'; item.lastError = 'Publication ignorée par les règles de cette connexion.';
+      item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow(); return;
+    }
+    const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
+    await republishResender(client, connection.destinationChatId, ordered, transformText);
+    item.status = 'sent'; item.sentAt = new Date().toISOString(); item.lastError = null;
+    recordChannelSyncHistory(item); saveNow();
+  } catch (error) {
+    item.status = channelSyncDefiniteFailure(error) ? 'failed' : 'uncertain';
+    item.lastError = String(error?.errorMessage || error?.description || error?.message || error).slice(0, 400);
+    item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow();
+    throw error;
+  }
+}
+async function publishChannelSyncQueueItem(item) {
+  if (!item || !['pending', 'failed'].includes(item.status)) throw new Error('Cette publication ne peut pas être envoyée depuis son état actuel.');
+  item.status = 'sending'; item.lastError = null; item.sendingAt = new Date().toISOString(); saveNow();
+  try {
+    const client = await activeResenderClient();
+    const source = await client.getEntity(String(item.sourceChatId));
+    const ids = (item.sourceMessageIds || []).map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
+    if (!ids.length) throw new Error('Aucun identifiant de message source enregistré.');
+    const fetched = await client.getMessages(source, { ids });
+    const messages = Array.from(fetched || []).filter(Boolean).sort((a, b) => Number(a.id) - Number(b.id));
+    if (messages.length !== ids.length || ids.some(id => !messages.some(message => Number(message.id) === id))) {
+      throw new Error('Un ou plusieurs messages sources ne sont plus accessibles. La publication reste dans la file.');
+    }
+    const connection = channelSyncConnections().find(row => String(row.id) === String(item.connectionId)) || {
+      id: item.connectionId, sourceChatId: item.sourceChatId, destinationChatId: item.destinationChatId, rules: item.rules || []
+    };
+    if (!channelSyncShouldForward(messages, connection)) {
+      item.status = 'blocked'; item.lastError = 'Publication bloquée par les règles de la connexion.';
+      item.completedAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow();
+      throw new Error(item.lastError);
+    }
+    if (item.edited && messages[0]) { messages[0].message = String(item.text || ''); messages[0].entities = []; }
+    const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
+    await republishResender(client, item.destinationChatId, messages, transformText);
+    item.status = 'sent'; item.sentAt = new Date().toISOString(); item.lastError = null;
+    recordChannelSyncHistory(item);
+    data.channelSyncQueue = (data.channelSyncQueue || []).filter(row => row.id !== item.id);
+    saveNow();
+    return item;
+  } catch (error) {
+    if (item.status !== 'blocked') {
+      item.status = channelSyncDefiniteFailure(error) ? 'failed' : 'uncertain';
+      item.lastError = String(error?.errorMessage || error?.description || error?.message || error).slice(0, 400);
+      item.failedAt = new Date().toISOString();
+      recordChannelSyncHistory(item);
+      saveNow();
+    }
+    throw error;
+  }
 }
 function restoreChannelSyncWork() {
   for (const job of data.channelSyncImports || []) if (job.status === 'running') { job.status = 'failed'; job.error = 'Redémarrage pendant l’import : vérifie le canal destination avant de relancer.'; job.completedAt = new Date().toISOString(); }
+  for (const item of data.channelSyncQueue || []) if (item.status === 'sending') {
+    item.status = 'uncertain'; item.lastError = 'Redémarrage pendant le transfert : vérifie la destination avant toute nouvelle tentative.';
+  }
+  for (const item of data.channelSyncHistory || []) if (item.status === 'sending') {
+    item.status = 'uncertain'; item.lastError = 'Redémarrage pendant le transfert : résultat à vérifier manuellement.';
+  }
   saveNow();
 }
 
@@ -4691,33 +4833,93 @@ app.put('/api/hacoo-auto-append', (req, res) => {
   res.json({ ok: true, rules: data.hacooAutoAppendRules });
 });
 
-app.get('/api/channel-sync', (_req, res) => {
-  const registry = parseChannelRegistry();
-  const chats = [...new Map([...(data.channelSyncChats || []), ...(registry.channels || []).map(item => ({ id: item.id, name: item.name, type: 'channel' })), { id: CHANNEL_ID, name: 'Canal principal', type: 'channel' }].map(item => [String(item.id), item])).values()];
-  res.json({ connections: channelSyncConnections(), chats, queue: (data.channelSyncQueue || []).map(channelSyncSummary), imports: (data.channelSyncImports || []).slice(-10).reverse(), history: (data.channelSyncHistory || []).slice(-200).reverse().map(channelSyncSummary), limitation: 'Resender utilise ton compte personnel connecté : choisis source et destination dans le dashboard.' });
+app.get('/api/channel-sync', async (req, res) => {
+  const profiles = channelSyncProfiles();
+  const chats = [...new Map([...(data.channelSyncChats || []), ...profiles, { id: CHANNEL_ID, name: 'Canal principal', type: 'canal' }].map(item => [String(item.id), item])).values()];
+  const profileChannelId = String(req.query.profileChannelId || 'all');
+  const validProfile = profileChannelId === 'all' || profiles.some(profile => profile.id === profileChannelId);
+  if (!validProfile) return res.status(400).json({ error: 'Profil de canal inconnu.' });
+  const inProfile = item => profileChannelId === 'all' || String(item.destinationChatId) === profileChannelId;
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    profiles, selectedProfileId: profileChannelId,
+    connections: channelSyncConnections().filter(inProfile),
+    chats,
+    queue: (data.channelSyncQueue || []).filter(inProfile).map(channelSyncSummary),
+    imports: (data.channelSyncImports || []).slice(-10).reverse(),
+    history: (data.channelSyncHistory || []).filter(inProfile).slice(-200).reverse().map(channelSyncSummary),
+    limitation: 'Le mode automatique transfère dès réception. Le mode manuel conserve la publication dans une file séparée par canal de destination.'
+  });
 });
 app.put('/api/channel-sync', (req, res) => {
+  const profileChannelId = String(req.body?.profileChannelId || 'all');
+  const profiles = channelSyncProfiles();
+  if (profileChannelId !== 'all' && !profiles.some(profile => profile.id === profileChannelId)) return res.status(400).json({ error: 'Sélectionne un profil de canal valide.' });
   const supplied = Array.isArray(req.body?.connections) ? req.body.connections : [];
-  if (supplied.length > 50) return res.status(400).json({ error: 'Maximum 50 connexions CHANNEL SYNC.' });
-  const connections = supplied.map((item, index) => ({ id: String(item?.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`, enabled: Boolean(item?.enabled), sourceChatId: String(item?.sourceChatId || '').trim(), destinationChatId: String(item?.destinationChatId || '').trim(), mode: String(item?.mode || 'automatic'), rules: normalizeChannelSyncRules(item?.rules) }));
+  if (supplied.length > 50) return res.status(400).json({ error: 'Maximum 50 connexions CHANNEL SYNC par profil.' });
+  const connections = supplied.map((item, index) => ({
+    id: String(item?.id || `sync-${profileChannelId}-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`,
+    enabled: Boolean(item?.enabled), sourceChatId: String(item?.sourceChatId || '').trim(),
+    destinationChatId: String(item?.destinationChatId || '').trim(), mode: String(item?.mode || 'automatic'),
+    rules: normalizeChannelSyncRules(item?.rules)
+  }));
   if (connections.some(item => !/^-?\d+$/u.test(item.sourceChatId) || !/^-?\d+$/u.test(item.destinationChatId) || item.sourceChatId === item.destinationChatId || !['automatic', 'manual'].includes(item.mode))) return res.status(400).json({ error: 'Chaque connexion doit avoir deux canaux/groupes différents et un mode valide.' });
-  if (new Set(connections.map(item => `${item.sourceChatId}:${item.destinationChatId}`)).size !== connections.length) return res.status(400).json({ error: 'Cette connexion existe déjà.' });
-  data.channelSyncConnections = connections;
+  if (profileChannelId !== 'all' && connections.some(item => item.destinationChatId !== profileChannelId)) return res.status(400).json({ error: 'La destination doit correspondre au profil de canal sélectionné.' });
+  const preserved = profileChannelId === 'all' ? [] : channelSyncConnections().filter(item => String(item.destinationChatId) !== profileChannelId);
+  const merged = [...preserved, ...connections];
+  if (new Set(merged.map(item => `${item.sourceChatId}:${item.destinationChatId}`)).size !== merged.length) return res.status(400).json({ error: 'Cette connexion existe déjà.' });
+  if (merged.length > 50) return res.status(400).json({ error: 'Maximum 50 connexions CHANNEL SYNC au total.' });
+  data.channelSyncConnections = merged;
   saveNow();
-  res.json({ ok: true, connections });
+  res.json({ ok: true, connections: connections, allConnections: merged });
 });
 app.put('/api/channel-sync/:id', (req, res) => {
   const item = data.channelSyncQueue.find(entry => entry.id === safeManualId(req.params.id));
-  if (!item || item.status === 'sending') return res.status(404).json({ error: 'Publication CHANNEL SYNC introuvable ou en cours.' });
-  const limit = item.messages?.[0]?.text !== undefined ? 4000 : 1024;
+  if (!item || !['pending', 'failed'].includes(item.status)) return res.status(404).json({ error: 'Publication CHANNEL SYNC introuvable ou non modifiable dans son état actuel.' });
+  const limit = item.messageCount > 1 || item.text ? 4000 : 1024;
   if (typeof req.body?.text !== 'string' || req.body.text.length > limit) return res.status(400).json({ error: `Texte invalide (maximum ${limit} caractères pour cette publication).` });
-  item.text = req.body.text.replace(/\u0000/g, ''); item.updatedAt = new Date().toISOString(); saveNow();
+  item.text = req.body.text.replace(/\u0000/g, ''); item.edited = true; item.updatedAt = new Date().toISOString(); saveNow();
   res.json({ ok: true, publication: channelSyncSummary(item) });
 });
-app.get('/api/channel-sync/resender', (_req, res) => res.json({ configured: resenderConfigured(), connected: Boolean(data.channelSyncResenderSession), loginPending: Boolean(resenderLogin) }));
+app.post('/api/channel-sync/:id/publish', async (req, res) => {
+  const item = data.channelSyncQueue.find(entry => entry.id === safeManualId(req.params.id));
+  if (!item) return res.status(404).json({ error: 'Publication CHANNEL SYNC introuvable dans la file.' });
+  try {
+    await publishChannelSyncQueueItem(item);
+    res.json({ ok: true, message: 'Publication transférée.', publication: channelSyncSummary(item) });
+  } catch (error) {
+    res.status(409).json({ error: String(error?.errorMessage || error?.message || error).slice(0, 400), status: item.status });
+  }
+});
+app.get('/api/channel-sync/resender', async (_req, res) => {
+  let connected = Boolean(resenderRuntime?.client?.connected && data.channelSyncResenderSession);
+  if (data.channelSyncResenderSession && !connected) {
+    try { await activeResenderClient(); connected = true; } catch (error) { console.error('Resender status:', String(error?.message || error)); }
+  }
+  res.json({ configured: resenderConfigured(), connected, watching: resenderWatching, loginPending: Boolean(resenderLogin) });
+});
 app.post('/api/channel-sync/resender/start', async (req, res) => { try { const runtime = createResenderClient({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH }); await runtime.client.connect(); const sent = await runtime.client.sendCode({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH }, String(req.body?.phone || '').trim()); resenderLogin = { runtime, phone: String(req.body?.phone || '').trim(), phoneCodeHash: sent.phoneCodeHash }; res.json({ ok: true }); } catch (error) { res.status(502).json({ error: String(error?.message || error).slice(0, 250) }); } });
-app.post('/api/channel-sync/resender/verify', async (req, res) => { if (!resenderLogin) return res.status(400).json({ error: 'La connexion doit être recommencée.' }); try { await resenderLogin.runtime.client.invoke(new ResenderApi.auth.SignIn({ phoneNumber: resenderLogin.phone, phoneCodeHash: resenderLogin.phoneCodeHash, phoneCode: String(req.body?.code || '').replace(/\s/g, '') })); saveResenderSession(resenderLogin.runtime); resenderRuntime = resenderLogin.runtime; resenderLogin = null; res.json({ ok: true }); } catch (error) { if (String(error?.message || error).includes('SESSION_PASSWORD_NEEDED')) return res.status(409).json({ passwordRequired: true, error: 'Le mot de passe de vérification en deux étapes est requis.' }); res.status(502).json({ error: String(error?.message || error).slice(0, 250) }); } });
-app.post('/api/channel-sync/resender/password', async (req, res) => { if (!resenderLogin || !String(req.body?.password || '')) return res.status(400).json({ error: 'La connexion doit être recommencée.' }); try { await resenderLogin.runtime.client.signInWithPassword({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH }, { password: String(req.body.password) }); saveResenderSession(resenderLogin.runtime); resenderRuntime = resenderLogin.runtime; resenderLogin = null; res.json({ ok: true }); } catch (error) { res.status(502).json({ error: String(error?.message || error).slice(0, 250) }); } });
+app.post('/api/channel-sync/resender/verify', async (req, res) => {
+  if (!resenderLogin) return res.status(400).json({ error: 'La connexion doit être recommencée.' });
+  try {
+    await resenderLogin.runtime.client.invoke(new ResenderApi.auth.SignIn({ phoneNumber: resenderLogin.phone, phoneCodeHash: resenderLogin.phoneCodeHash, phoneCode: String(req.body?.code || '').replace(/\s/g, '') }));
+    saveResenderSession(resenderLogin.runtime); resenderRuntime = resenderLogin.runtime; resenderLogin = null;
+    await activeResenderClient();
+    res.json({ ok: true, watching: resenderWatching });
+  } catch (error) {
+    if (String(error?.message || error).includes('SESSION_PASSWORD_NEEDED')) return res.status(409).json({ passwordRequired: true, error: 'Le mot de passe de vérification en deux étapes est requis.' });
+    res.status(502).json({ error: String(error?.message || error).slice(0, 250) });
+  }
+});
+app.post('/api/channel-sync/resender/password', async (req, res) => {
+  if (!resenderLogin || !String(req.body?.password || '')) return res.status(400).json({ error: 'La connexion doit être recommencée.' });
+  try {
+    await resenderLogin.runtime.client.signInWithPassword({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH }, { password: String(req.body.password) });
+    saveResenderSession(resenderLogin.runtime); resenderRuntime = resenderLogin.runtime; resenderLogin = null;
+    await activeResenderClient();
+    res.json({ ok: true, watching: resenderWatching });
+  } catch (error) { res.status(502).json({ error: String(error?.message || error).slice(0, 250) }); }
+});
 app.post('/api/channel-sync/resender/chats', async (_req, res) => { try { const chats = await listResenderChats(await activeResenderClient()); data.channelSyncChats = chats; saveNow(); res.json({ chats }); } catch (error) { res.status(502).json({ error: String(error?.message || error).slice(0, 250) }); } });
 app.post('/api/channel-sync/copy-recent', async (req, res) => {
   try {
