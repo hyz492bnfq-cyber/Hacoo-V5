@@ -18,6 +18,7 @@ const { parseChannelRegistry } = require('./lib/multichannel');
 const publicationVault = require('./lib/publication-vault');
 const { inspectPublication } = require('./lib/prepublication');
 const { normalizeReplacements, applyTextReplacements } = require('./lib/text-replacements');
+const { CHANNEL_FORMAT_KEYS, resolveChannelFormat, migrateChannelFormats, validateChannelFormatPatch } = require('./lib/channel-format-settings');
 const { cleanPresentationLine, removeRepeatedPublicationLines, hasAffiliateDisclosure, hasPublicationLink, hasSubstantivePublicationText, removeAffiliateDisclosureLines } = require('./lib/presentation-cleaner');
 const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line');
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
@@ -163,6 +164,8 @@ const DEFAULTS = {
   formatCouponLinkSpacing: 0,
   formatFooterSpacing: 1,
   formatFooterItalic: true,
+  channelFormatSettings: {},
+  channelFormatSettingsVersion: 0,
 
   bannedWords: [],
   blockedPhrases: [],
@@ -265,6 +268,9 @@ function normalizeData(saved) {
   ]) {
     if (!Array.isArray(out[key])) out[key] = [];
   }
+
+  if (!out.channelFormatSettings || typeof out.channelFormatSettings !== 'object' || Array.isArray(out.channelFormatSettings)) out.channelFormatSettings = {};
+  out.channelFormatSettingsVersion = Number.isInteger(Number(out.channelFormatSettingsVersion)) ? Number(out.channelFormatSettingsVersion) : 0;
 
   // Migration non destructive de l'ancien emplacement singleton.
   if (!out.pendingPhotoGroups.length && saved.pendingPhotoGroup?.anchor) {
@@ -847,8 +853,26 @@ function transformPublicationText(text, maxLength = 4096, entities = [], setting
   return formatPostText(replacedText, maxLength, entities, settings);
 }
 
+function channelFormatSettingsFor(profileId) {
+  return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS) };
+}
+function saveChannelFormatSettings(profileId, patch) {
+  const id = String(profileId || '').trim();
+  if (!id || id === 'all') throw new Error('Sélectionne un canal précis avant d’enregistrer sa mise en forme.');
+  const profiles = channelSyncProfiles();
+  if (!profiles.some(profile => String(profile.id) === id)) throw new Error('Le canal sélectionné est introuvable. Actualise la liste des canaux.');
+  const safePatch = validateChannelFormatPatch(patch);
+  if (Number(data.channelFormatSettingsVersion || 0) < 1) migrateChannelFormats(data, profiles.map(profile => profile.id), id, DEFAULTS);
+  const current = data.channelFormatSettings[id] && typeof data.channelFormatSettings[id] === 'object'
+    ? data.channelFormatSettings[id]
+    : resolveChannelFormat({ ...data, channelFormatSettingsVersion: 1 }, id, DEFAULTS);
+  data.channelFormatSettings[id] = { ...current, ...safePatch };
+  saveNow();
+  return data.channelFormatSettings[id];
+}
 function channelSyncRuleSettings(connection) {
-  return buildChannelSyncRuleSettings(data, DEFAULTS, connection);
+  const base = channelFormatSettingsFor(connection?.destinationChatId);
+  return buildChannelSyncRuleSettings({ ...data, ...base }, DEFAULTS, connection);
 }
 function channelSyncShouldForward(messages, connection) {
   const settings = channelSyncRuleSettings(connection);
@@ -937,17 +961,17 @@ function formatPostText(text, maxLength = 4096, entities = [], settings = data) 
  return removeRepeatedPublicationLines(formatted);
 }
 
-function publicationFooterEntities(text){
- const footer=String(data.formatFooterText||'').replace(/\u0000/g,'').trim().slice(0,600);
+function publicationFooterEntities(text, settings = data){
+ const footer=String(settings.formatFooterText||'').replace(/\u0000/g,'').trim().slice(0,600);
  const value=String(text||'');
- if(!data.formatFooterEnabled||data.formatFooterItalic===false||!footer||!value.endsWith(footer))return [];
+ if(!settings.formatFooterEnabled||settings.formatFooterItalic===false||!footer||!value.endsWith(footer))return [];
  return [{type:'italic',offset:value.length-footer.length,length:footer.length}];
 }
 
-function publicationEntities(text, sourceEntities = []) {
+function publicationEntities(text, sourceEntities = [], settings = data) {
  const value = String(text || '');
  const entities = transformBoonbuyEntities(value, sourceEntities);
- for (const entity of publicationFooterEntities(value)) {
+ for (const entity of publicationFooterEntities(value, settings)) {
   if (!entities.some(existing => existing?.type === entity.type && Number(existing.offset) === entity.offset && Number(existing.length) === entity.length)) entities.push(entity);
  }
  return entities;
@@ -1973,22 +1997,24 @@ async function processMessages(ctx, messages, options = {}) {
 
   let cleaned = false;
 
+  const sourceSettings = channelFormatSettingsFor(first.chat?.id);
   if (
     data.cleanHashtags ||
     data.cleanLinks ||
     data.cleanMentions ||
     data.cleanEmptyLines ||
     data.cleanEmojis ||
-    data.formatEnabled ||
-    data.formatFooterEnabled ||
+    sourceSettings.formatEnabled ||
+    sourceSettings.formatFooterEnabled ||
     messages.some(message => msgText(message).includes('=SASHIMI') || /boonbuy\.com/iu.test(msgText(message)) || (message.entities || message.caption_entities || []).some(entity => entity?.type === 'text_link' && (/boonbuy\.com/iu.test(String(entity.url || '')) || String(entity.url || '').includes('=SASHIMI')))) ||
     (Array.isArray(data.textReplacements) && data.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
   ) {
     for (const message of messages) {
       const original = msgText(message);
       const originalEntities = message.entities || message.caption_entities || [];
-      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities);
-      const changedEntities = publicationEntities(changed, originalEntities);
+      const messageSettings = channelFormatSettingsFor(message.chat?.id);
+      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...data, ...messageSettings });
+      const changedEntities = publicationEntities(changed, originalEntities, messageSettings);
       const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
 
       if (changed !== original || entitiesChanged) {
@@ -2317,8 +2343,9 @@ async function regroupPhotos(group) {
   let finalCaption = caption;
   let entities = captionMessage.caption_entities || captionMessage.entities;
 
-  finalCaption = transformPublicationText(caption, 1024, captionMessage.caption_entities || captionMessage.entities || []);
-  entities = publicationEntities(finalCaption, captionMessage.caption_entities || captionMessage.entities || []);
+  const captionSettings = channelFormatSettingsFor(captionMessage.chat?.id);
+  finalCaption = transformPublicationText(caption, 1024, captionMessage.caption_entities || captionMessage.entities || [], { ...data, ...captionSettings });
+  entities = publicationEntities(finalCaption, captionMessage.caption_entities || captionMessage.entities || [], captionSettings);
 
   const media = items.map(message => ({
     type: 'photo',
@@ -2738,8 +2765,9 @@ async function captureManualPublication(ctx, messages) {
   for (const message of savedMessages) {
     const original = msgText(message);
     const sourceEntities = message.entities || message.caption_entities || [];
-    const transformed = transformPublicationText(original, message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice ? 1024 : 4096, sourceEntities);
-    const transformedEntities = publicationEntities(transformed, sourceEntities.filter(entity => entity?.type === 'text_link'));
+    const messageSettings = channelFormatSettingsFor(message.chat?.id);
+    const transformed = transformPublicationText(original, message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice ? 1024 : 4096, sourceEntities, { ...data, ...messageSettings });
+    const transformedEntities = publicationEntities(transformed, sourceEntities.filter(entity => entity?.type === 'text_link'), messageSettings);
     const textChanged = transformed !== original;
     const entitiesChanged = JSON.stringify(transformedEntities) !== JSON.stringify(sourceEntities);
     if (!textChanged && !entitiesChanged) continue;
@@ -2764,7 +2792,8 @@ async function captureManualPublication(ctx, messages) {
     status: 'saving',
     edited: false,
     edits: [],
-    sourceMessageIds: ordered.map(m => m.message_id)
+    sourceMessageIds: ordered.map(m => m.message_id),
+    sourceChatId: String(ordered[0]?.chat?.id || CHANNEL_ID)
   };
   // Sauvegarde durable AVANT toute suppression du canal.
   data.manualPublications.push(item);
@@ -2827,9 +2856,10 @@ async function publishManualPublication(item) {
   const preserveNativeAlbumCaptions = !item.edited &&
     supportsTelegramMediaGroup(item.messages || []) &&
     (item.messages || []).some(message => String(message.caption || '').trim());
+  const publicationSettings = channelFormatSettingsFor(item.sourceChatId || item.messages?.[0]?.chat?.id || CHANNEL_ID);
   const finalText = preserveNativeAlbumCaptions
     ? String(item.text || '')
-    : formatPostText(item.text || '', isMediaPublication ? 1024 : 4096);
+    : formatPostText(item.text || '', isMediaPublication ? 1024 : 4096, [], publicationSettings);
   if (finalText !== (item.text || '')) {
     item.text = finalText;
     item.formattedAt = new Date().toISOString();
@@ -2849,7 +2879,7 @@ async function publishManualPublication(item) {
     const sentIds = [];
     const contextMedia = manualPhotoContextMedia(messages);
     const captionSource = messages.find(message => msgText(message).trim()) || messages[0];
-    const captionEntities = publicationEntities(item.text || '', captionSource?.caption_entities || captionSource?.entities || []);
+    const captionEntities = publicationEntities(item.text || '', captionSource?.caption_entities || captionSource?.entities || [], publicationSettings);
     if (supportsTelegramMediaGroup(messages) || (contextMedia && contextMedia.length >= 2)) {
       const albumMessages = contextMedia || messages;
       const captions = manualAlbumCaptions(albumMessages, {
@@ -2883,7 +2913,7 @@ async function publishManualPublication(item) {
         const m = sendMessages[index];
         const caption = index === 0 ? (item.text || '') : (m.caption || '');
         let sent;
-        const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || []) : (m.caption_entities || undefined);
+        const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || [], publicationSettings) : (m.caption_entities || undefined);
         if (m.photo) sent = await bot.api.sendPhoto(CHANNEL_ID, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.video) sent = await bot.api.sendVideo(CHANNEL_ID, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.document) sent = await bot.api.sendDocument(CHANNEL_ID, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
@@ -2891,7 +2921,7 @@ async function publishManualPublication(item) {
         else if (m.audio) sent = await bot.api.sendAudio(CHANNEL_ID, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.voice) sent = await bot.api.sendVoice(CHANNEL_ID, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.sticker) sent = await bot.api.sendSticker(CHANNEL_ID, m.sticker.file_id);
-        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationEntities(item.text || '', m.entities || []), link_preview_options: { is_disabled: false } });
+        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
         if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
       }
     }
@@ -4463,18 +4493,20 @@ app.post('/api/assistant/chat', async (req, res) => {
     content: String(m?.content || '').slice(0, 1200)
   })).filter(m => m.content.trim());
   if (!messages.length || !messages.some(m => m.role === 'user')) return res.status(400).json({ error: 'Écris ce que tu veux changer dans le format.' });
+  const assistantProfileId = String(req.body?.profileChannelId || 'all');
+  const currentSettings = assistantProfileId === 'all' ? data : channelFormatSettingsFor(assistantProfileId);
   const current = {
-    formatEnabled: Boolean(data.formatEnabled),
-    formatTitlePrefix: data.formatTitlePrefix,
-    formatTitleSuffix: data.formatTitleSuffix,
-    formatCouponTemplate: data.formatCouponTemplate,
-    formatPromoCode: data.formatPromoCode,
-    formatLinkPrefix: data.formatLinkPrefix,
-    formatFooterEnabled: Boolean(data.formatFooterEnabled),
-    formatFooterText: data.formatFooterText,
-    formatFooterItalic: data.formatFooterItalic !== false,
-    formatCouponLinkSpacing: Number(data.formatCouponLinkSpacing)||0,
-    formatFooterSpacing: Number(data.formatFooterSpacing ?? 1)
+    formatEnabled: Boolean(currentSettings.formatEnabled),
+    formatTitlePrefix: currentSettings.formatTitlePrefix,
+    formatTitleSuffix: currentSettings.formatTitleSuffix,
+    formatCouponTemplate: currentSettings.formatCouponTemplate,
+    formatPromoCode: currentSettings.formatPromoCode,
+    formatLinkPrefix: currentSettings.formatLinkPrefix,
+    formatFooterEnabled: Boolean(currentSettings.formatFooterEnabled),
+    formatFooterText: currentSettings.formatFooterText,
+    formatFooterItalic: currentSettings.formatFooterItalic !== false,
+    formatCouponLinkSpacing: Number(currentSettings.formatCouponLinkSpacing)||0,
+    formatFooterSpacing: Number(currentSettings.formatFooterSpacing ?? 1)
   };
   const prompt = [
     'Tu es l’assistant de configuration du bot Telegram M2 HACOO BOT. Réponds en français, clairement et brièvement.',
@@ -4521,29 +4553,12 @@ app.post('/api/assistant/chat', async (req, res) => {
 });
 
 app.post('/api/assistant/apply', (req, res) => {
-  const patch = req.body?.settingsPatch;
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return res.status(400).json({ error: 'Proposition de réglages manquante.' });
-  const allowed = ['formatEnabled','formatFooterEnabled','formatFooterItalic','formatCouponLinkSpacing','formatFooterSpacing','formatTitlePrefix','formatTitleSuffix','formatCouponTemplate','formatPromoCode','formatLinkPrefix','formatFooterText'];
-  const keys = Object.keys(patch);
-  if (!keys.length || keys.some(key => !allowed.includes(key))) return res.status(400).json({ error: 'La proposition contient un réglage non autorisé.' });
-  for (const key of keys) {
-    const value = patch[key];
-    if (['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)) {
-      if (typeof value !== 'boolean') return res.status(400).json({ error: 'Valeur invalide pour ' + key });
-      data[key] = value;
-    } else if (['formatCouponLinkSpacing','formatFooterSpacing'].includes(key)) {
-      if (!Number.isInteger(value) || value < 0 || value > 3) return res.status(400).json({ error: 'Espacement invalide pour ' + key });
-      data[key] = value;
-    } else {
-      if (typeof value !== 'string') return res.status(400).json({ error: 'Valeur invalide pour ' + key });
-      data[key] = value.replace(/\u0000/g, '').slice(0, key === 'formatFooterText' ? 600 : 160);
-    }
-  }
-  saveData();
-  aiEvent('assistant_config_applied', 'Proposition de format appliquée depuis le dashboard', { fields: keys });
-  res.json({ ok: true, settings: Object.fromEntries(allowed.map(key => [key, data[key]])) });
+  try {
+    const settings = saveChannelFormatSettings(req.body?.profileChannelId, req.body?.settingsPatch);
+    aiEvent('assistant_config_applied', 'Proposition de format appliquée depuis le dashboard', { fields: Object.keys(req.body?.settingsPatch || {}), profileChannelId: String(req.body?.profileChannelId || '') });
+    res.json({ ok: true, settings });
+  } catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
 });
-
 
 app.get('/api/manual-publications', (_req, res) => {
   const scheduleRows = listSchedules(__dirname);
@@ -4607,7 +4622,8 @@ app.post('/api/manual-publications/queue-all', (req, res) => {
       const messages = [...(item.messages || [])].sort((a, b) => Number(a.message_id || 0) - Number(b.message_id || 0));
       const isMedia = messages.some(message => message.photo || message.video || message.document || message.animation || message.audio || message.voice || message.sticker);
       const preserveCaptions = !item.edited && supportsTelegramMediaGroup(messages) && messages.some(message => String(message.caption || '').trim());
-      const text = preserveCaptions ? String(item.text || '').trim() : formatPostText(item.text || '', isMedia ? 1024 : 4096).trim();
+      const scheduledSettings = channelFormatSettingsFor(item.sourceChatId || messages[0]?.chat?.id || CHANNEL_ID);
+      const text = preserveCaptions ? String(item.text || '').trim() : formatPostText(item.text || '', isMedia ? 1024 : 4096, [], scheduledSettings).trim();
       if (!text) { skipped.push({ id: item.id, reason: 'Publication sans texte exploitable.' }); continue; }
       if (isMedia && text.length > 1024) { skipped.push({ id: item.id, reason: 'La légende dépasse la limite Telegram de 1 024 caractères.' }); continue; }
       const qc = inspectPublication({ text }, { bannedWords: data.bannedWords, blockedPhrases: data.blockedPhrases, recentHashes: eligibleHashes });
@@ -4846,6 +4862,19 @@ app.put('/api/hacoo-auto-append', (req, res) => {
   data.hacooAutoAppendVersion = 2;
   saveNow();
   res.json({ ok: true, rules: data.hacooAutoAppendRules });
+});
+
+app.get('/api/channel-format', (req, res) => {
+  const profileChannelId = String(req.query.profileChannelId || 'all');
+  const profiles = channelSyncProfiles();
+  if (profileChannelId !== 'all' && !profiles.some(profile => String(profile.id) === profileChannelId)) return res.status(400).json({ error: 'Canal de mise en forme introuvable.' });
+  const settings = profileChannelId === 'all' ? data : channelFormatSettingsFor(profileChannelId);
+  res.set('Cache-Control', 'no-store');
+  res.json({ profileChannelId, settings: Object.fromEntries(CHANNEL_FORMAT_KEYS.map(key => [key, settings[key] ?? DEFAULTS[key]])), profiles });
+});
+app.put('/api/channel-format', (req, res) => {
+  try { const settings = saveChannelFormatSettings(req.body?.profileChannelId, req.body?.settings); res.json({ ok: true, profileChannelId: String(req.body.profileChannelId), settings }); }
+  catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
 });
 
 app.get('/api/channel-sync', async (req, res) => {
@@ -5126,15 +5155,7 @@ app.post('/api/settings', (req, res) => {
     data.botPaused = req.body.botPaused;
   }
 
-  if (typeof req.body.formatEnabled === 'boolean') data.formatEnabled = req.body.formatEnabled;
-  if (typeof req.body.formatFooterEnabled === 'boolean') data.formatFooterEnabled = req.body.formatFooterEnabled;
-  if (typeof req.body.formatFooterItalic === 'boolean') data.formatFooterItalic = req.body.formatFooterItalic;
-  for (const key of ['formatCouponLinkSpacing', 'formatFooterSpacing']) {
-    if (Number.isInteger(Number(req.body[key]))) data[key] = Math.max(0, Math.min(3, Number(req.body[key])));
-  }
-  for (const key of ['formatTitlePrefix', 'formatTitleSuffix', 'formatCouponTemplate', 'formatPromoCode', 'formatLinkPrefix', 'formatFooterText']) {
-    if (typeof req.body[key] === 'string') data[key] = req.body[key].replace(/\u0000/g, '').slice(0, key === 'formatFooterText' ? 600 : 160);
-  }
+  // La mise en forme est volontairement exclue de cette route globale.
 
   trimHistory();
   saveData();
