@@ -1264,7 +1264,7 @@ async function loadChannelSync(){
   if($('#channelPurgeSelect'))await loadPurgeChannels();
  }catch(e){$('#syncNote').textContent=e.message;}
 }
-$('#channelProfileSelect').addEventListener('change',()=>{channelSyncProfileId=$('#channelProfileSelect').value||'all';store('channelSyncProfileId',channelSyncProfileId);channelFormatState=null;loadChannelFormat();loadChannelSync();});
+$('#channelProfileSelect').addEventListener('change',()=>{channelSyncProfileId=$('#channelProfileSelect').value||'all';store('channelSyncProfileId',channelSyncProfileId);channelFormatState=null;loadChannelFormat();loadChannelSync();loadCore();});
 $('#addSync').addEventListener('click',()=>{
  if(channelSyncProfileId==='all'){toast('Sélectionne d’abord un profil de destination en haut des paramètres.','bad');return;}
  const profile=(syncState.profiles||[]).find(p=>String(p.id)===String(channelSyncProfileId));
@@ -1504,7 +1504,7 @@ const bubbleHtml=(role,text,err)=>`<div class="bub ${role==='me'?'me':'bot'} ${e
 
 async function loadCore(manual=false){
  const btn=$('#refreshBtn');btn.classList.add('spin');
- const [a,b,c,d]=await Promise.allSettled([api('/api/state'),api('/api/v6/status'),api('/api/v6/schedules'),api('/api/v6/autonomy/control')]);
+ const [a,b,c,d]=await Promise.allSettled([api('/api/state?profileChannelId='+encodeURIComponent(channelSyncProfileId||'all')),api('/api/v6/status'),api('/api/v6/schedules'),api('/api/v6/autonomy/control')]);
  if(a.status==='fulfilled')S.state=a.value;
  if(b.status==='fulfilled')S.v6=b.value;
  if(c.status==='fulfilled')S.schedules=c.value.schedules||[];
@@ -1608,7 +1608,9 @@ function renderAll(){renderTop();renderHero();renderAlerts();renderKpis();render
 
 /* ============ Actions conservées (bot) ============ */
 async function saveSettings(patch,okMsg){
- await post('/api/settings',patch);
+ const payload={...patch};
+ if(Object.keys(payload).some(key=>key!=='botPaused'))payload.profileChannelId=channelSyncProfileId;
+ await post('/api/settings',payload);
  if(okMsg)toast(okMsg,'ok');
  await loadCore();
 }
@@ -1725,7 +1727,7 @@ function renderReplacements(){
  $('#replacementList').innerHTML=items.length?items.map((r,i)=>`<div class="item"><div class="row between"><span class="small break"><b>${esc(r.find)}</b> → ${r.enabled!==false?esc(r.replace||'(vide)'):'<span class="muted">(désactivé)</span>'}</span></div><div class="btnrow gap"><button class="btn sm" data-rtoggle="${i}" type="button">${r.enabled!==false?'Désactiver':'Activer'}</button><button class="btn sm danger" data-rdel="${i}" type="button">Supprimer</button></div></div>`).join(''):'<div class="empty">Aucun remplacement défini.</div>';
 }
  function saveReplacements(list){
-  return post('/api/text-replacements',{replacements:list}).then(async()=>{toast('Remplacements enregistrés ✓','ok');await loadCore();});
+  return post('/api/text-replacements',{profileChannelId:channelSyncProfileId,replacements:list}).then(async()=>{toast('Remplacements enregistrés ✓','ok');await loadCore();});
  }
 $('#addReplacement').addEventListener('click',()=>openSheet('Nouveau remplacement',`<div class="fgrid">
  <div><label class="lb" for="repFind">Texte d'origine (présent dans la publication)</label><input id="repFind" type="text" maxlength="300" placeholder="Ex. 12345678" aria-label="Texte d origine"></div>
@@ -1770,7 +1772,7 @@ document.addEventListener('click',async e=>{
    if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');
    const result=await api('/api/channel-format',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings:{[key]:!cur}})});
    channelFormatState={profileChannelId:channelSyncProfileId,settings:{...activeFormatSettings(),...result.settings}};toast('Enregistré pour ce canal ✓','ok');renderSettings();
-  }else{await post('/api/settings',{[key]:!cur});toast('Enregistré ✓','ok');await loadCore();}
+  }else{await post('/api/settings',{profileChannelId:channelSyncProfileId,[key]:!cur});toast('Enregistré ✓','ok');await loadCore();}
  }
  catch(err){if(!['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key))S.state.settings[key]=cur;renderSettings();toast('Échec : '+err.message,'bad');}
  finally{sw.disabled=false;}
@@ -1788,12 +1790,12 @@ function renderRules(){
 $('#ruleChips').addEventListener('click',e=>{const b=e.target.closest('[data-list]');if(!b)return;ruleKey=b.dataset.list;$$('#ruleChips .chip').forEach(x=>x.classList.toggle('on',x===b));renderRules();});
 $('#ruleForm').addEventListener('submit',async e=>{
  e.preventDefault();const v=$('#ruleValue').value.trim();if(!v){toast('Saisis d’abord une règle.','bad');return;}
- try{await post('/api/rules',{list:ruleKey,value:v});$('#ruleValue').value='';toast('Règle ajoutée','ok');await loadCore();}catch(err){toast(err.message,'bad');}
+ try{await post('/api/rules',{profileChannelId:channelSyncProfileId,list:ruleKey,value:v});$('#ruleValue').value='';toast('Règle ajoutée','ok');await loadCore();}catch(err){toast(err.message,'bad');}
 });
 $('#ruleList').addEventListener('click',async e=>{
  const b=e.target.closest('[data-rm]');if(!b)return;const i=Number(b.dataset.rm),v=(S.state.rules[ruleKey]||[])[i];
  if(!await confirmSheet(`Supprimer « ${v} » ?`,{title:'Supprimer la règle',ok:'Supprimer',danger:true}))return;
- try{await post('/api/rules',{list:ruleKey,index:i,action:'remove'});toast('Règle supprimée','ok');await loadCore();}catch(err){toast(err.message,'bad');}
+ try{await post('/api/rules',{profileChannelId:channelSyncProfileId,list:ruleKey,index:i,action:'remove'});toast('Règle supprimée','ok');await loadCore();}catch(err){toast(err.message,'bad');}
 });
 $('#replacementList').addEventListener('click',async e=>{
  const tg=e.target.closest('[data-rtoggle]'),del=e.target.closest('[data-rdel]');
