@@ -860,7 +860,7 @@ function channelFormatSettingsFor(profileId) {
   return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS) };
 }
 function channelProfileSettingsFor(profileId) {
-  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS), ...channelFormatSettingsFor(profileId) };
+  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS), ...resolveChannelFormat(data, profileId, DEFAULTS) };
 }
 function saveChannelProfileSettings(profileId, patch) {
   const id = String(profileId || '').trim();
@@ -1812,12 +1812,13 @@ async function processMessages(ctx, messages, options = {}) {
   }
 
   const first = messages[0];
+  const settings = channelProfileSettingsFor(first.chat?.id);
   // Les albums natifs peuvent eux aussi porter leur légende sur un média
   // autre que le premier. Les messages indépendants ont déjà été séparés plus haut.
   const captionSource = messages.find(message => msgText(message).trim()) || first;
   const groupId = first.media_group_id || null;
 
-  if (!data.enabled || data.botPaused) {
+  if (!settings.enabled || data.botPaused) {
     // Important: a paused task is deferred, never marked completed by the queue worker.
     // Counters are not incremented until the task is actually processed, avoiding double counts on resume.
     saveData();
@@ -1840,7 +1841,7 @@ async function processMessages(ctx, messages, options = {}) {
     return;
   }
 
-  if (data.duplicates) {
+  if (settings.duplicates) {
     const text = msgText(captionSource);
     const currentPhotoFileId = messages
       .find(message => message.photo?.length)
@@ -1854,20 +1855,20 @@ async function processMessages(ctx, messages, options = {}) {
       textCandidate = findTextDuplicate(text, groupId, first.message_id, currentPhotoFileId);
     }
 
-    if (data.duplicateImages) {
+    if (settings.duplicateImages) {
       for (const message of messages) {
         if (message.photo?.length) await findImageDuplicate(ctx, message);
       }
     }
 
-    if (groupId && data.duplicateAlbums) {
+    if (groupId && settings.duplicateAlbums) {
       const signatures = messages
         .map(message => message.photo?.at(-1)?.file_unique_id || message.video?.file_unique_id || '')
         .filter(Boolean)
         .sort();
       if (signatures.length) {
         const signature = signatures.join(':');
-        const cutoff = Date.now() - Number(data.windowMinutes) * 60000;
+        const cutoff = Date.now() - Number(settings.windowMinutes) * 60000;
         data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
         const exactAlbumMatch = data.albumSeen.find(item => item.signature === signature);
         if (exactAlbumMatch) {
@@ -1932,11 +1933,11 @@ async function processMessages(ctx, messages, options = {}) {
         text: String(textCandidate.original || '').slice(0, 500),
         reason: 'Ressemblance textuelle déterministe : vérification non destructive requise'
       };
-      if (data.logHistory) addDuplicate({
+      if (settings.logHistory) addDuplicate({
         reason: 'Candidat de doublon à vérifier', type: 'Candidat texte', action: 'review',
         originalText: String(textCandidate.original || '').slice(0, 500),
         duplicateText: text.slice(0, 500), originalMessageId: textCandidate.messageId || null,
-        messageId: first.message_id, groupId, confidence: Number(data.similarityThreshold),
+        messageId: first.message_id, groupId, confidence: Number(settings.similarityThreshold),
         aiReason: result.reviewCandidate.reason
       });
     }
@@ -1944,7 +1945,7 @@ async function processMessages(ctx, messages, options = {}) {
     if (match) {
       const visual = visualEvidenceForDuplicate(messages, match);
       if (!visual.strong) {
-        if (data.logHistory) addDuplicate({
+        if (settings.logHistory) addDuplicate({
           reason: 'Candidat de doublon conservé : les photos ne prouvent pas le même article/couleur',
           type: 'Candidat texte ou IA', action: 'review',
           originalText: match.text || '', duplicateText: text.slice(0, 500),
@@ -1984,7 +1985,7 @@ async function processMessages(ctx, messages, options = {}) {
   }
 
   // Convertit les liens Hacoo uniquement si l'option est activée dans le tableau de bord.
-  if (data.hacooLinkReplacementEnabled) {
+  if (settings.hacooLinkReplacementEnabled) {
     const promoLinkCache = new Map();
     const promoLinkErrors = [];
     for (const message of messages) {
@@ -2017,21 +2018,21 @@ async function processMessages(ctx, messages, options = {}) {
 
   const sourceSettings = channelFormatSettingsFor(first.chat?.id);
   if (
-    data.cleanHashtags ||
-    data.cleanLinks ||
-    data.cleanMentions ||
-    data.cleanEmptyLines ||
-    data.cleanEmojis ||
+    settings.cleanHashtags ||
+    settings.cleanLinks ||
+    settings.cleanMentions ||
+    settings.cleanEmptyLines ||
+    settings.cleanEmojis ||
     sourceSettings.formatEnabled ||
     sourceSettings.formatFooterEnabled ||
     messages.some(message => msgText(message).includes('=SASHIMI') || /boonbuy\.com/iu.test(msgText(message)) || (message.entities || message.caption_entities || []).some(entity => entity?.type === 'text_link' && (/boonbuy\.com/iu.test(String(entity.url || '')) || String(entity.url || '').includes('=SASHIMI')))) ||
-    (Array.isArray(data.textReplacements) && data.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
+    (Array.isArray(settings.textReplacements) && settings.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
   ) {
     for (const message of messages) {
       const original = msgText(message);
       const originalEntities = message.entities || message.caption_entities || [];
       const messageSettings = channelFormatSettingsFor(message.chat?.id);
-      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...data, ...messageSettings });
+      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...settings, ...messageSettings });
       const changedEntities = publicationEntities(changed, originalEntities, messageSettings);
       const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
 
@@ -3388,13 +3389,15 @@ function queueChannelPost(ctx) {
   const message = ctx.channelPost;
   if (!message) return;
   rememberChannelSyncChat(message.chat);
-  if (String(message.chat.id) !== CHANNEL_ID) return;
+  const activeChannelIds = parseChannelRegistry().channels.map(channel => String(channel.id));
+  if (!activeChannelIds.includes(String(message.chat.id))) return;
+  const channelSettings = channelProfileSettingsFor(message.chat.id);
   if (ownMessageIds.has(message.message_id) || (data.ownMessageIds || []).includes(message.message_id)) return;
   if ((data.processedMessageIds || []).includes(message.message_id)) return;
 
   const telegramGroupId = message.media_group_id;
   if (!telegramGroupId) {
-    const mode = data.manualPublicationMode ? 'manual' : 'automatic';
+    const mode = channelSettings.manualPublicationMode ? 'manual' : 'automatic';
     if (observeForPhotoGroup(ctx, message, mode)) return;
     if (mode === 'manual') {
       interceptManualPublication(ctx, [message]).catch(error => {
@@ -3416,7 +3419,7 @@ function queueChannelPost(ctx) {
       timer: null,
       startedAt: Date.now(),
       lastMessageAt: Date.now(),
-      mode: data.manualPublicationMode ? 'manual' : 'automatic',
+      mode: channelSettings.manualPublicationMode ? 'manual' : 'automatic',
       attempts: 0,
       state: 'collecting'
     });
@@ -5124,11 +5127,11 @@ app.get('/api/state', (req, res) => {
       .reverse(),
 
     rules: {
-      bannedWords: data.bannedWords,
-      blockedPhrases: data.blockedPhrases,
-      blockedDomains: data.blockedDomains,
-      allowedDomains: data.allowedDomains,
-      textReplacements: data.textReplacements
+      bannedWords: profileSettings.bannedWords,
+      blockedPhrases: profileSettings.blockedPhrases,
+      blockedDomains: profileSettings.blockedDomains,
+      allowedDomains: profileSettings.allowedDomains,
+      textReplacements: profileSettings.textReplacements
     }
   });
 });
