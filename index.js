@@ -2031,7 +2031,7 @@ async function processMessages(ctx, messages, options = {}) {
     for (const message of messages) {
       const original = msgText(message);
       const originalEntities = message.entities || message.caption_entities || [];
-      const messageSettings = channelFormatSettingsFor(message.chat?.id);
+      const messageSettings = channelProfileSettingsFor(message.chat?.id);
       const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...settings, ...messageSettings });
       const changedEntities = publicationEntities(changed, originalEntities, messageSettings);
       const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
@@ -2251,7 +2251,8 @@ function observeEditedChannelPost(ctx) {
 function observeForPhotoGroup(ctx, message, mode = 'automatic') {
   // En pause/désactivation, laisser la file persistante classique prendre
   // chaque message séparément : elle sait différer puis reprendre sans perte.
-  if (!data.enabled || data.botPaused) {
+  const channelSettings = channelProfileSettingsFor(message.chat?.id);
+  if (!channelSettings.enabled || data.botPaused) {
     if (photoGroup) flushPhotoGroup();
     return false;
   }
@@ -2784,7 +2785,7 @@ async function captureManualPublication(ctx, messages) {
   for (const message of savedMessages) {
     const original = msgText(message);
     const sourceEntities = message.entities || message.caption_entities || [];
-    const messageSettings = channelFormatSettingsFor(message.chat?.id);
+    const messageSettings = channelProfileSettingsFor(message.chat?.id);
     const transformed = transformPublicationText(original, message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice ? 1024 : 4096, sourceEntities, { ...data, ...messageSettings });
     const transformedEntities = publicationEntities(transformed, sourceEntities.filter(entity => entity?.type === 'text_link'), messageSettings);
     const textChanged = transformed !== original;
