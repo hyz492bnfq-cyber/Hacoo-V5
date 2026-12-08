@@ -404,6 +404,15 @@ function saveNow() {
   }
 }
 
+if (Number(data.channelProfileSettingsVersion || 0) < 1) {
+  const profiles = channelSyncProfiles();
+  const profileIds = profiles.map(profile => String(profile.id));
+  if (CHANNEL_ID && !profileIds.includes(CHANNEL_ID)) profileIds.push(CHANNEL_ID);
+  migrateChannelProfiles(data, profileIds, CHANNEL_ID, DEFAULTS);
+  data.enabled = true;
+  saveNow();
+}
+
 function trimHistory() {
   const cutoff =
     Date.now() - Number(data.retentionDays || 30) * 86400000;
@@ -871,6 +880,7 @@ function saveChannelProfileSettings(profileId, patch) {
   const current = resolveChannelProfile({ ...data, channelProfileSettingsVersion: 1 }, id, DEFAULTS);
   data.channelProfileSettings[id] = { ...current, ...safePatch };
   saveNow();
+  if (data.channelProfileSettings[id].enabled !== false && !data.botPaused) resumeDeferredJobs();
   return data.channelProfileSettings[id];
 }
 function channelSyncRuleSettings(connection) {
@@ -1803,7 +1813,7 @@ async function processMessages(ctx, messages, options = {}) {
   const captionSource = messages.find(message => msgText(message).trim()) || first;
   const groupId = first.media_group_id || null;
 
-  if (!data.enabled || data.botPaused || profileSettings.enabled === false) {
+  if (data.botPaused || profileSettings.enabled === false) {
     // Important: a paused task is deferred, never marked completed by the queue worker.
     // Counters are not incremented until the task is actually processed, avoiding double counts on resume.
     saveData();
@@ -2234,9 +2244,10 @@ function observeEditedChannelPost(ctx) {
 }
 
 function observeForPhotoGroup(ctx, message, mode = 'automatic') {
-  // En pause/désactivation, laisser la file persistante classique prendre
+  // En pause/désactivation du profil, laisser la file persistante classique prendre
   // chaque message séparément : elle sait différer puis reprendre sans perte.
-  if (!data.enabled || data.botPaused) {
+  const profileSettings = channelProfileSettingsFor(message?.chat?.id);
+  if (!profileSettings.enabled || data.botPaused) {
     if (photoGroup) flushPhotoGroup();
     return false;
   }
@@ -2544,7 +2555,7 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
 }
 
 function resumeDeferredJobs() {
-  if (!data.enabled || data.botPaused || shuttingDown) return;
+  if (data.botPaused || shuttingDown) return;
   for (const job of [...(data.pendingJobs || [])]) {
     if (!Array.isArray(job.messages) || !job.messages.length) continue;
     if (job.status === 'failed' || job.stage === 'manual_review') continue;
@@ -3223,7 +3234,7 @@ function channelSyncProfiles() {
       profiles.set(id, { id, name: String(known?.name || 'Canal de destination'), type: 'canal' });
     }
   }
-  if (!profiles.size && CHANNEL_ID) profiles.set(String(CHANNEL_ID), { id: String(CHANNEL_ID), name: 'Canal principal', type: 'canal' });
+  if (CHANNEL_ID && !profiles.has(String(CHANNEL_ID))) profiles.set(String(CHANNEL_ID), { id: String(CHANNEL_ID), name: 'Canal principal', type: 'canal' });
   return [...profiles.values()];
 }
 function channelSyncSummary(item) {
@@ -4570,11 +4581,11 @@ app.get('/api/manual-publications', (_req, res) => {
   const scheduleById = new Map(scheduleRows.map(row => [row.id, row]));
   const nextSchedule = scheduleRows.filter(row => row.status === 'scheduled').sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))[0] || null;
   res.json({
-    enabled: Boolean(data.manualPublicationMode),
+    enabled: Boolean(channelProfileSettingsFor(CHANNEL_ID).manualPublicationMode),
     dispatcher: {
       active: !data.botPaused,
       paused: Boolean(data.botPaused),
-      botEnabled: data.enabled !== false,
+      botEnabled: channelProfileSettingsFor(CHANNEL_ID).enabled !== false,
       scheduled: scheduleRows.filter(row => row.status === 'scheduled').length,
       blocked: scheduleRows.filter(row => row.status === 'blocked').length,
       uncertain: scheduleRows.filter(row => row.status === 'uncertain').length,
