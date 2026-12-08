@@ -1129,8 +1129,12 @@ function visualEvidenceForDuplicate(messages, candidate) {
   const current = (data.imageHashes || []).filter(item => currentIds.has(item.messageId));
   // Sans photo dans la publication actuelle, le contrôle visuel ne s'applique pas.
   if (!current.length) return { strong: true, reason: 'Publication sans photo' };
+  const channelId = String(messages?.[0]?.chat?.id || CHANNEL_ID);
+  const current = (data.imageHashes || []).filter(item => String(item.chatId || CHANNEL_ID) === channelId && currentIds.has(item.messageId));
+  // Sans photo dans la publication actuelle, le contrôle visuel ne s'applique pas.
+  if (!current.length) return { strong: true, reason: 'Publication sans photo' };
   const previous = (data.imageHashes || []).filter(item =>
-    (candidate?.messageId != null && item.messageId === candidate.messageId) ||
+    String(item.chatId || CHANNEL_ID) === channelId && ((candidate?.messageId != null && item.messageId === candidate.messageId) ||
     (candidate?.photoFileId && item.fileId === candidate.photoFileId)
   );
   return strongVisualDuplicateEvidence(current, previous);
@@ -1681,7 +1685,8 @@ function rememberOwnMessageId(id) {
 }
 
 function jobKey(messages) {
-  return `${CHANNEL_ID}:${messages.map(m => m.message_id).sort((a, b) => a - b).join(',')}`;
+  const channelId = String(messages?.[0]?.chat?.id || CHANNEL_ID);
+  return `${channelId}:${messages.map(m => m.message_id).sort((a, b) => a - b).join(',')}`;
 }
 
 function persistJob(messages, existingId = null) {
@@ -2781,7 +2786,8 @@ function recoverManualPublications() {
 }
 async function captureManualPublication(ctx, messages) {
   const ordered = [...messages].sort((a, b) => a.message_id - b.message_id);
-  const id = `${CHANNEL_ID}:${ordered.map(m => m.message_id).join('-')}`;
+  const sourceChatId = String(ordered[0]?.chat?.id || CHANNEL_ID);
+  const id = `${sourceChatId}:${ordered.map(m => m.message_id).join('-')}`;
   if (data.manualPublications.some(item => item.id === id) ||
       data.manualPublicationHistory.some(item => item.id === id)) return;
   const originalText = manualPublicationText(ordered);
@@ -2854,7 +2860,7 @@ async function captureManualPublication(ctx, messages) {
 }
 async function interceptManualPublication(ctx, messages) {
   const ordered = [...messages].sort((a, b) => a.message_id - b.message_id);
-  const publicationId = `${CHANNEL_ID}:${ordered.map(message => message.message_id).join('-')}`;
+  const publicationId = `${String(ordered[0]?.chat?.id || CHANNEL_ID)}:${ordered.map(message => message.message_id).join('-')}`;
   if (data.manualPublications.some(item => item.id === publicationId) ||
       data.manualPublicationHistory.some(item => item.id === publicationId)) {
     return { queued: true, alreadyCaptured: true };
@@ -2882,7 +2888,8 @@ async function publishManualPublication(item) {
   const preserveNativeAlbumCaptions = !item.edited &&
     supportsTelegramMediaGroup(item.messages || []) &&
     (item.messages || []).some(message => String(message.caption || '').trim());
-  const publicationSettings = channelFormatSettingsFor(item.sourceChatId || item.messages?.[0]?.chat?.id || CHANNEL_ID);
+  const destinationChatId = String(item.sourceChatId || item.messages?.[0]?.chat?.id || CHANNEL_ID);
+  const publicationSettings = channelProfileSettingsFor(destinationChatId);
   const finalText = preserveNativeAlbumCaptions
     ? String(item.text || '')
     : formatPostText(item.text || '', isMediaPublication ? 1024 : 4096, [], publicationSettings);
@@ -2928,7 +2935,7 @@ async function publishManualPublication(item) {
         return entry;
       });
       for (let offset = 0; offset < media.length; offset += 10) {
-        const result = await bot.api.sendMediaGroup(CHANNEL_ID, media.slice(offset, offset + 10));
+        const result = await bot.api.sendMediaGroup(destinationChatId, media.slice(offset, offset + 10));
         for (const sent of result || []) if (sent?.message_id) {
           sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id);
         }
@@ -2940,14 +2947,14 @@ async function publishManualPublication(item) {
         const caption = index === 0 ? (item.text || '') : (m.caption || '');
         let sent;
         const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || [], publicationSettings) : (m.caption_entities || undefined);
-        if (m.photo) sent = await bot.api.sendPhoto(CHANNEL_ID, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.video) sent = await bot.api.sendVideo(CHANNEL_ID, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.document) sent = await bot.api.sendDocument(CHANNEL_ID, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.animation) sent = await bot.api.sendAnimation(CHANNEL_ID, m.animation.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        if (m.photo) sent = await bot.api.sendPhoto(destinationChatId, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.video) sent = await bot.api.sendVideo(destinationChatId, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.document) sent = await bot.api.sendDocument(destinationChatId, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.animation) sent = await bot.api.sendAnimation(destinationChatId, m.animation.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.audio) sent = await bot.api.sendAudio(CHANNEL_ID, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.voice) sent = await bot.api.sendVoice(CHANNEL_ID, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.sticker) sent = await bot.api.sendSticker(CHANNEL_ID, m.sticker.file_id);
-        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
+        else if (index === 0) sent = await bot.api.sendMessage(destinationChatId, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
         if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
       }
     }
@@ -3399,6 +3406,7 @@ function queueChannelPost(ctx) {
   const activeChannelIds = parseChannelRegistry().channels.map(channel => String(channel.id));
   if (!activeChannelIds.includes(String(message.chat.id))) return;
   const channelSettings = channelProfileSettingsFor(message.chat.id);
+  if (!channelSettings.enabled) return;
   if (ownMessageIds.has(message.message_id) || (data.ownMessageIds || []).includes(message.message_id)) return;
   if ((data.processedMessageIds || []).includes(message.message_id)) return;
 
