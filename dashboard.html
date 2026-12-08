@@ -1693,7 +1693,7 @@ async function loadChannelFormat(){try{const profileId=channelSyncProfileId||'al
 function renderSettings(){
  if(!S.state)return;
  const s=st(),r=rt(),f=activeFormatSettings();
- $('.sw[data-setting]').forEach(b=>{const key=b.dataset.setting;const on=Boolean(['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)?f[key]:s[key]);b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));});
+ $$('.sw[data-setting]').forEach(b=>{const key=b.dataset.setting;const on=Boolean(['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)?f[key]:s[key]);b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));});
  $('#windowMinutes').value=String(s.windowMinutes||15);
  $('#duplicateMode').value=s.duplicateMode||'similar';
  $('#similarityThreshold').value=Math.round(Number(s.similarityThreshold||.72)*100);
