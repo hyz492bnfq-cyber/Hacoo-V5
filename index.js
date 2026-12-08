@@ -45,6 +45,7 @@ const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require
 const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, inspectDestinationPermissions: inspectResenderDestination, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
 const { CHANNEL_SYNC_RULE_KEYS, normalizeChannelSyncRules, buildChannelSyncRuleSettings, toModerationMessage } = require('./lib/channel-sync-rules');
 const { mergeProfileConnections } = require('./lib/channel-sync-profiles');
+const { clearUnsentChannelSyncItems } = require('./lib/channel-sync-queue-cleanup');
 
 let sharp;
 try {
@@ -4863,6 +4864,18 @@ app.get('/api/channel-sync', async (req, res) => {
     history: (data.channelSyncHistory || []).filter(inProfile).slice(-200).reverse().map(channelSyncSummary),
     limitation: 'Le mode automatique transfère dès réception. Le mode manuel conserve la publication dans une file séparée par canal de destination.'
   });
+});
+app.delete('/api/channel-sync/queue', (req, res) => {
+  const profileChannelId = String(req.query.profileChannelId || 'all');
+  const profiles = channelSyncProfiles();
+  if (profileChannelId !== 'all' && !profiles.some(profile => profile.id === profileChannelId)) {
+    return res.status(400).json({ error: 'Sélectionne un profil de canal valide.' });
+  }
+  const cleaned = clearUnsentChannelSyncItems(data.channelSyncQueue, data.channelSyncHistory, profileChannelId);
+  data.channelSyncQueue = cleaned.queue;
+  data.channelSyncHistory = cleaned.history;
+  if (cleaned.removedQueue || cleaned.removedHistory) saveNow();
+  res.json({ ok: true, profileChannelId, removedQueue: cleaned.removedQueue, removedHistory: cleaned.removedHistory });
 });
 app.put('/api/channel-sync', (req, res) => {
   const profileChannelId = String(req.body?.profileChannelId || 'all');
