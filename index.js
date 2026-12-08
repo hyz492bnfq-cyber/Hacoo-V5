@@ -5085,6 +5085,7 @@ app.get('/api/state', (req, res) => {
   const profileSettings = profileChannelId && profileChannelId !== 'all' && profiles.some(profile => String(profile.id) === profileChannelId)
     ? channelProfileSettingsFor(profileChannelId)
     : data;
+  const inSelectedProfile = item => !profileChannelId || profileChannelId === 'all' || String(item.chatId || item.sourceChatId || CHANNEL_ID) === profileChannelId;
 
   res.json({
     daily: dailyStats(),
@@ -5131,12 +5132,13 @@ app.get('/api/state', (req, res) => {
       geminiModels: geminiModelsInPriorityOrder().map(model => ({ model, ...(data.geminiModelState[model] || {}) })),
       aiEvents: (data.aiEvents || []).slice(-100).reverse(),
       channelId: CHANNEL_ID,
-      manualPublicationMode: Boolean(data.manualPublicationMode),
-      manualPending: (data.manualPublications || []).length,
-      manualPublished: (data.manualPublicationHistory || []).length
+      manualPublicationMode: Boolean(profileSettings.manualPublicationMode),
+      manualPending: (data.manualPublications || []).filter(inSelectedProfile).length,
+      manualPublished: (data.manualPublicationHistory || []).filter(inSelectedProfile).length
     },
 
     history: data.deletions
+      .filter(inSelectedProfile)
       .slice(-200)
       .reverse()
       .map(({ originals, ...rest }) => ({
@@ -5145,6 +5147,7 @@ app.get('/api/state', (req, res) => {
       })),
 
     duplicates: data.duplicateHistory
+      .filter(inSelectedProfile)
       .slice(-200)
       .reverse(),
 
