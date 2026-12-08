@@ -1832,7 +1832,7 @@ async function processMessages(ctx, messages, options = {}) {
   const captionSource = messages.find(message => msgText(message).trim()) || first;
   const groupId = first.media_group_id || null;
 
-  if (!settings.enabled || data.botPaused) {
+  if (!settings.enabled || settings.botPaused || data.botPaused) {
     // Important: a paused task is deferred, never marked completed by the queue worker.
     // Counters are not incremented until the task is actually processed, avoiding double counts on resume.
     saveData();
@@ -2273,7 +2273,7 @@ function observeForPhotoGroup(ctx, message, mode = 'automatic') {
   // En pause/désactivation, laisser la file persistante classique prendre
   // chaque message séparément : elle sait différer puis reprendre sans perte.
   const channelSettings = channelProfileSettingsFor(message.chat?.id);
-  if (!channelSettings.enabled || data.botPaused) {
+  if (!channelSettings.enabled || channelSettings.botPaused || data.botPaused) {
     if (photoGroup) flushPhotoGroup();
     return false;
   }
@@ -5169,7 +5169,7 @@ app.post('/api/settings', (req, res) => {
   const profileChannelId = String(req.body?.profileChannelId || '');
   const patch = {};
   const allowedBooleans = [
-    'enabled', 'manualPublicationMode', 'hacooLinkReplacementEnabled',
+    'enabled', 'botPaused', 'manualPublicationMode', 'hacooLinkReplacementEnabled',
     'hashtags', 'dashLines', 'blockLinks', 'blockMentions', 'cleanHashtags',
     'cleanLinks', 'cleanMentions', 'cleanEmptyLines', 'cleanEmojis',
     'duplicates', 'duplicateImages', 'duplicateAlbums', 'detectSimilarText',
@@ -5183,7 +5183,7 @@ app.post('/api/settings', (req, res) => {
   if (req.body.duplicateMode !== undefined) patch.duplicateMode = req.body.duplicateMode;
   if (req.body.similarityThreshold !== undefined) patch.similarityThreshold = Number(req.body.similarityThreshold);
 
-  if (typeof req.body.botPaused === 'boolean') data.botPaused = req.body.botPaused;
+  if (typeof req.body.botPaused === 'boolean') patch.botPaused = req.body.botPaused;
   if (Object.keys(patch).length) {
     try { saveChannelProfileSettings(profileChannelId, patch); }
     catch (error) { return res.status(400).json({ error: String(error?.message || error) }); }
