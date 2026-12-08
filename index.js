@@ -5185,7 +5185,8 @@ app.post('/api/settings', (req, res) => {
     catch (error) { return res.status(400).json({ error: String(error?.message || error) }); }
   } else if (typeof req.body.botPaused === 'boolean') saveNow();
   trimHistory();
-  if (data.enabled && !data.botPaused) resumeDeferredJobs();
+  const activeProfileSettings = profileChannelId && profileChannelId !== 'all' ? channelProfileSettingsFor(profileChannelId) : data;
+  if (activeProfileSettings.enabled && !data.botPaused) resumeDeferredJobs();
   res.json({ ok: true, profileChannelId: profileChannelId || null });
 });
 
