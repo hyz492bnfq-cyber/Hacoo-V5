@@ -3284,12 +3284,15 @@ async function publishChannelSyncQueueItem(item) {
     if (messages.length !== ids.length || ids.some(id => !messages.some(message => Number(message.id) === id))) {
       throw new Error('Un ou plusieurs messages sources ne sont plus accessibles. La publication reste dans la file.');
     }
-    const connection = channelSyncConnections().find(row => String(row.id) === String(item.connectionId)) || {
-      id: item.connectionId, sourceChatId: item.sourceChatId, destinationChatId: item.destinationChatId, rules: item.rules || []
+    const connection = {
+      id: item.connectionId, sourceChatId: item.sourceChatId,
+      destinationChatId: item.destinationChatId, rules: item.rules || []
     };
     if (!channelSyncShouldForward(messages, connection)) {
       item.status = 'blocked'; item.lastError = 'Publication bloquée par les règles de la connexion.';
-      item.completedAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow();
+      item.completedAt = new Date().toISOString(); recordChannelSyncHistory(item);
+      data.channelSyncQueue = (data.channelSyncQueue || []).filter(row => row.id !== item.id);
+      saveNow();
       throw new Error(item.lastError);
     }
     if (item.edited && messages[0]) { messages[0].message = String(item.text || ''); messages[0].entities = []; }
