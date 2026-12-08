@@ -406,27 +406,22 @@ function saveNow() {
 }
 
 function trimHistory() {
-  const cutoff =
-    Date.now() - Number(data.retentionDays || 30) * 86400000;
-
+  const now = Date.now();
   for (const key of ['deletions', 'duplicateHistory', 'history']) {
-    data[key] = (data[key] || [])
-      .filter(item => {
-        const timestamp = Date.parse(
-          item.time || item.createdAt || 0
-        );
-
-        return timestamp >= cutoff;
-      })
-      .slice(-MAX_HISTORY);
+    data[key] = (data[key] || []).filter(item => {
+      const timestamp = Date.parse(item.time || item.createdAt || 0);
+      const channelId = String(item.chatId || CHANNEL_ID);
+      const retentionDays = Number(channelProfileSettingsFor(channelId).retentionDays || 30);
+      return timestamp >= now - retentionDays * 86400000;
+    }).slice(-MAX_HISTORY);
   }
-
-  data.aiEvents = (data.aiEvents || []).filter(item => Date.parse(item.time || item.createdAt || 0) >= cutoff).slice(-MAX_HISTORY);
-
+  data.aiEvents = (data.aiEvents || []).filter(item => Date.parse(item.time || item.createdAt || 0) >= now - 30 * 86400000).slice(-MAX_HISTORY);
   for (const key of ['textSeen', 'imageHashes', 'albumSeen']) {
-    data[key] = (data[key] || [])
-      .filter(item => Number(item.time) >= cutoff)
-      .slice(-MAX_HISTORY);
+    data[key] = (data[key] || []).filter(item => {
+      const channelId = String(item.chatId || CHANNEL_ID);
+      const retentionDays = Number(channelProfileSettingsFor(channelId).retentionDays || 30);
+      return Number(item.time) >= now - retentionDays * 86400000;
+    }).slice(-MAX_HISTORY);
   }
 }
 
