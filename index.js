@@ -648,8 +648,9 @@ function msgMediaType(message) {
   return msgText(message) ? 'text' : 'other';
 }
 
-function recordHistory(entry, settings = data) {
-  if (!settings.logHistory) return;
+function recordHistory(entry, settings = null) {
+  const resolvedSettings = settings || channelProfileSettingsFor(entry?.chatId || CHANNEL_ID);
+  if (!resolvedSettings.logHistory) return;
 
   data.deletions.push({
     time: new Date().toISOString(),
@@ -663,16 +664,17 @@ function recordHistory(entry, settings = data) {
 }
 
 function addDuplicate(entry) {
-  data.duplicateHistory.push({
-    time: new Date().toISOString(),
-    ...entry
-  });
-
-  data.duplicateHistory =
-    data.duplicateHistory.slice(-MAX_HISTORY);
-
+  const channelId = String(entry?.chatId || CHANNEL_ID);
+  const settings = channelProfileSettingsFor(channelId);
+  if (settings.logHistory) {
+    data.duplicateHistory.push({
+      time: new Date().toISOString(),
+      ...entry,
+      chatId: channelId
+    });
+    data.duplicateHistory = data.duplicateHistory.slice(-MAX_HISTORY);
+  }
   data.stats.duplicates++;
-
   saveData();
 }
 
@@ -1891,6 +1893,7 @@ async function processMessages(ctx, messages, options = {}) {
             originalTime: exactAlbumMatch.time ? new Date(exactAlbumMatch.time).toISOString() : null,
             originalMessageId: exactAlbumMatch.messageId || null,
             messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
             groupId,
             confidence: 1,
             aiReason: 'Identifiants de fichiers Telegram strictement identiques'
@@ -1908,6 +1911,7 @@ async function processMessages(ctx, messages, options = {}) {
           chatId: String(first.chat?.id || CHANNEL_ID),
           text: text.slice(0, 1200),
           messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
           groupId,
           photoFileIds: currentPhotoFileIds
         });
@@ -1947,7 +1951,8 @@ async function processMessages(ctx, messages, options = {}) {
         reason: 'Candidat de doublon à vérifier', type: 'Candidat texte', action: 'review',
         originalText: String(textCandidate.original || '').slice(0, 500),
         duplicateText: text.slice(0, 500), originalMessageId: textCandidate.messageId || null,
-        messageId: first.message_id, groupId, confidence: Number(settings.similarityThreshold),
+        messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID), groupId, confidence: Number(settings.similarityThreshold),
         aiReason: result.reviewCandidate.reason
       });
     }
@@ -1960,6 +1965,7 @@ async function processMessages(ctx, messages, options = {}) {
           type: 'Candidat texte ou IA', action: 'review',
           originalText: match.text || '', duplicateText: text.slice(0, 500),
           originalMessageId: match.messageId || null, messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
           groupId, confidence: result.confidence || 0, aiReason: visual.reason
         });
         console.log(`Publication conservée : ${visual.reason}`);
@@ -1979,6 +1985,7 @@ async function processMessages(ctx, messages, options = {}) {
         originalTime: match.time ? new Date(match.time).toISOString() : null,
         originalMessageId: match.messageId || null,
         messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
         groupId,
         confidence: result.confidence,
         aiReason: result.reason
