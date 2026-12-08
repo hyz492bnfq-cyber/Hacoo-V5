@@ -274,6 +274,8 @@ function normalizeData(saved) {
 
   if (!out.channelFormatSettings || typeof out.channelFormatSettings !== 'object' || Array.isArray(out.channelFormatSettings)) out.channelFormatSettings = {};
   out.channelFormatSettingsVersion = Number.isInteger(Number(out.channelFormatSettingsVersion)) ? Number(out.channelFormatSettingsVersion) : 0;
+  if (!out.channelProfileSettings || typeof out.channelProfileSettings !== 'object' || Array.isArray(out.channelProfileSettings)) out.channelProfileSettings = {};
+  out.channelProfileSettingsVersion = Number.isInteger(Number(out.channelProfileSettingsVersion)) ? Number(out.channelProfileSettingsVersion) : 0;
 
   // Migration non destructive de l'ancien emplacement singleton.
   if (!out.pendingPhotoGroups.length && saved.pendingPhotoGroup?.anchor) {
