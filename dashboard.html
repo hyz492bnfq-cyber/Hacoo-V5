@@ -1223,7 +1223,7 @@ function renderChannelSync(){
  const profiles=syncState.profiles||[];
  const profileSelect=$('#channelProfileSelect');
  if(profileSelect){
-  profileSelect.innerHTML='<option value="all">Tous les canaux</option>'+profiles.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  profileSelect.innerHTML=profiles.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
   profileSelect.value=channelSyncProfileId;
  }
  const chats=syncState.chats||[];
