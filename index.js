@@ -42,7 +42,7 @@ const { isTelegramMessageAlreadyGone } = require('./lib/telegram-errors');
 const { photoGroupRecoveryAction } = require('./lib/photo-group-recovery');
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
-const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
+const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, inspectDestinationPermissions: inspectResenderDestination, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
 const { CHANNEL_SYNC_RULE_KEYS, normalizeChannelSyncRules, buildChannelSyncRuleSettings, toModerationMessage } = require('./lib/channel-sync-rules');
 const { mergeProfileConnections } = require('./lib/channel-sync-profiles');
 
@@ -4902,6 +4902,25 @@ app.post('/api/channel-sync/:id/publish', async (req, res) => {
   } catch (error) {
     res.status(409).json({ error: String(error?.errorMessage || error?.message || error).slice(0, 400), status: item.status });
   }
+});
+app.get('/api/channel-sync/diagnostics', async (_req, res) => {
+  try {
+    const client = await activeResenderClient();
+    const me = await client.getMe();
+    const account = { id: String(me?.id || ''), username: me?.username ? '@' + String(me.username) : null,
+      firstName: String(me?.firstName || '').slice(0, 80),
+      phone: me?.phone ? String(me.phone).replace(/.(?=.{2})/g, '•') : null };
+    const connections = await Promise.all(channelSyncConnections().map(async connection => {
+      const base = { id: String(connection.id || ''), enabled: Boolean(connection.enabled), mode: connection.mode || 'automatic',
+        sourceChatId: String(connection.sourceChatId || ''), destinationChatId: String(connection.destinationChatId || '') };
+      if (!base.destinationChatId) return { ...base, status: 'invalid', reason: 'Aucun canal de destination sélectionné.' };
+      try {
+        const permission = await inspectResenderDestination(client, base.destinationChatId);
+        return { ...base, ...permission, status: permission.canPublish ? 'ready' : 'missing_permission' };
+      } catch (error) { return { ...base, status: 'unreachable', reason: String(error?.errorMessage || error?.message || error).slice(0, 260) }; }
+    }));
+    res.json({ ok: true, checkedAt: new Date().toISOString(), account, connections });
+  } catch (error) { res.status(502).json({ ok: false, error: String(error?.errorMessage || error?.message || error).slice(0, 300) }); }
 });
 app.get('/api/channel-sync/resender', async (_req, res) => {
   let connected = Boolean(resenderRuntime?.client?.connected && data.channelSyncResenderSession);
