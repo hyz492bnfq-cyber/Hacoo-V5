@@ -1075,8 +1075,8 @@ const manualSelectedIds=new Set();
 const manualStatusLabel=s=>({pending:'En attente',saving:'Sauvegarde',publishing:'Publication en cours',published:'Publiée',failed:'Échec',delete_failed:'Suppression à vérifier',uncertain:'Envoi à vérifier'}[s]||s||'—');
 function renderManual(){
  const sw=$('#manualModeSwitch');
- if(sw){const on=Boolean(S.state?.settings?.manualPublicationMode);sw.classList.toggle('on',on);sw.setAttribute('aria-checked',String(on));}
- $('#manualModeHint').textContent=S.state?.settings?.manualPublicationMode?'Mode actif : les nouvelles publications entrantes sont sauvegardées avant suppression du canal.':'Mode désactivé : le bot conserve son fonctionnement automatique habituel.';
+ if(sw){const on=Boolean(st().manualPublicationMode);sw.classList.toggle('on',on);sw.setAttribute('aria-checked',String(on));}
+ $('#manualModeHint').textContent=st().manualPublicationMode?'Mode actif : les nouvelles publications entrantes sont sauvegardées avant suppression du canal.':'Mode désactivé : le bot conserve son fonctionnement automatique habituel.';
  $('#manualPendingCount').textContent=nf(manualItems.length);
  $('#queueAllManual').disabled=!manualItems.some(item=>item.status==='pending');
  const dispatcher=S.manualDispatcher||{};
@@ -1130,9 +1130,9 @@ async function readAffiliateLink(){
 }
 function validateAffiliateLink(link){if(!link)return null;if(link.length>2000)throw new Error('Le lien copié est trop long.');const parsed=new URL(link);if(!['https:','http:'].includes(parsed.protocol))throw new Error('Copie un lien http:// ou https:// valide.');return link;}
 $('#manualModeSwitch').addEventListener('click',async()=>{
- const on=!Boolean(S.state?.settings?.manualPublicationMode);
+ const on=!Boolean(st().manualPublicationMode);
  if(on&&!confirm('Activer le mode manuel ? Les prochains messages entrants seront sauvegardés puis supprimés du canal.'))return;
- try{await post('/api/settings',{manualPublicationMode:on});toast(on?'Mode publication manuelle activé.':'Mode publication manuelle désactivé.','ok');await loadCore();await loadManual();}
+ try{await saveSettings({manualPublicationMode:on});toast(on?'Mode publication manuelle activé.':'Mode publication manuelle désactivé.','ok');await loadManual();}
  catch(e){toast(e.message,'bad');}
 });
 $('#refreshManual').addEventListener('click',loadManual);
@@ -1468,8 +1468,8 @@ async function busy(btn,label,fn){
 
 /* ============ État ============ */
 const S={state:null,v6:null,schedules:[],control:null,journal:null,tab:'home'};
-const st=()=>S.state?.settings||{};
-const botState=()=>{const s=st();return{enabled:s.enabled!==false,paused:Boolean(s.botPaused),stats:s.stats||{}};};
+const st=()=>channelFormatState?.settings||(channelSyncProfileId==='all'?{}:S.state?.settings||{});
+const botState=()=>{const s=st();return{enabled:s.enabled!==false,paused:Boolean(S.state?.settings?.botPaused),stats:S.state?.settings?.stats||{}};};
 const rt=()=>S.state?.runtime||{};
 function tgOk(){
  if(S.v6?.telegram)return Boolean(S.v6.telegram.connectedRecently);
@@ -1608,9 +1608,16 @@ function renderAll(){renderTop();renderHero();renderAlerts();renderKpis();render
 
 /* ============ Actions conservées (bot) ============ */
 async function saveSettings(patch,okMsg){
- await post('/api/settings',patch);
+ const globalPatch={};const profilePatch={...patch};
+ if(Object.prototype.hasOwnProperty.call(profilePatch,'botPaused')){globalPatch.botPaused=profilePatch.botPaused;delete profilePatch.botPaused;}
+ if(Object.keys(profilePatch).length){
+  if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');
+  const result=await api('/api/channel-settings',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings:profilePatch})});
+  channelFormatState={profileChannelId:channelSyncProfileId,settings:{...activeFormatSettings(),...result.settings}};
+  renderSettings();
+ }
+ if(Object.keys(globalPatch).length){await post('/api/settings',globalPatch);await loadCore();}
  if(okMsg)toast(okMsg,'ok');
- await loadCore();
 }
 const ACTIONS={
  async pause(){await saveSettings({botPaused:true});return 'Bot mis en pause. Les nouvelles publications ne sont plus traitées.';},
@@ -1689,7 +1696,7 @@ $('#histList').addEventListener('click',async e=>{
 let ruleKey='bannedWords',fmtDirty=false,channelFormatState=null,channelFormatProfileId='all';
 const SW_CONFIRM={cleanLinks:'Retirer les liens du texte peut supprimer tes liens d’affiliation dans les posts. Activer quand même ?',blockLinks:'Bloquer les liens supprime les publications qui en contiennent (sauf domaines autorisés). Vérifie que ton domaine d’affiliation est dans « Domaines autorisés ». Activer quand même ?'};
 function activeFormatSettings(){return channelFormatState?.settings||st();}
-async function loadChannelFormat(){try{const profileId=channelSyncProfileId||'all';channelFormatState=await api('/api/channel-format?profileChannelId='+encodeURIComponent(profileId));channelFormatProfileId=profileId;fmtDirty=false;renderSettings();}catch(error){toast('Chargement de la mise en forme impossible : '+error.message,'bad');}}
+async function loadChannelFormat(){try{const profileId=channelSyncProfileId||'all';if(profileId==='all'){channelFormatState={profileChannelId:'all',settings:{}};channelFormatProfileId='all';fmtDirty=false;renderSettings();return;}channelFormatState=await api('/api/channel-settings?profileChannelId='+encodeURIComponent(profileId));channelFormatProfileId=profileId;fmtDirty=false;renderSettings();}catch(error){toast('Chargement des paramètres du canal impossible : '+error.message,'bad');}}
 function renderSettings(){
  if(!S.state)return;
  const s=st(),r=rt(),f=activeFormatSettings();
@@ -1715,17 +1722,17 @@ function renderSettings(){
  $('#s-content').textContent=[['allowText','Texte'],['allowPhotos','Photos'],['allowVideos','Vidéos'],['allowDocuments','Docs']].filter(x=>s[x[0]]).map(x=>x[1]).join(', ')||'Rien d’autorisé';
  $('#s-hacoo-links').textContent=s.hacooLinkReplacementEnabled?'Activé':'Désactivé';
  $('#s-format').textContent=f.formatEnabled?'Activée':'Désactivée';
- const rl=S.state.rules||{};$('#s-rules').textContent=`${['bannedWords','blockedPhrases','blockedDomains','allowedDomains'].reduce((n,k)=>n+(rl[k]||[]).length,0)} entrée(s)`;
+ const rl=s;$('#s-rules').textContent=`${['bannedWords','blockedPhrases','blockedDomains','allowedDomains'].reduce((n,k)=>n+(rl[k]||[]).length,0)} entrée(s)`;
  const reps=rl.textReplacements||[];$('#s-replacements').textContent=reps.length?`${reps.filter(r=>r.enabled!==false).length} activé(s) sur ${reps.length}`:'Désactivé';
  $('#s-data').textContent=`Historique ${s.retentionDays||30} jours`;
  renderRules();renderReplacements();
 }
 function renderReplacements(){
- const items=S.state?.rules?.textReplacements||[];
+ const items=activeFormatSettings().textReplacements||[];
  $('#replacementList').innerHTML=items.length?items.map((r,i)=>`<div class="item"><div class="row between"><span class="small break"><b>${esc(r.find)}</b> → ${r.enabled!==false?esc(r.replace||'(vide)'):'<span class="muted">(désactivé)</span>'}</span></div><div class="btnrow gap"><button class="btn sm" data-rtoggle="${i}" type="button">${r.enabled!==false?'Désactiver':'Activer'}</button><button class="btn sm danger" data-rdel="${i}" type="button">Supprimer</button></div></div>`).join(''):'<div class="empty">Aucun remplacement défini.</div>';
 }
  function saveReplacements(list){
-  return post('/api/text-replacements',{replacements:list}).then(async()=>{toast('Remplacements enregistrés ✓','ok');await loadCore();});
+  return saveSettings({textReplacements:list},'Remplacements enregistrés ✓');
  }
 $('#addReplacement').addEventListener('click',()=>openSheet('Nouveau remplacement',`<div class="fgrid">
  <div><label class="lb" for="repFind">Texte d'origine (présent dans la publication)</label><input id="repFind" type="text" maxlength="300" placeholder="Ex. 12345678" aria-label="Texte d origine"></div>
@@ -1734,7 +1741,7 @@ $('#addReplacement').addEventListener('click',()=>openSheet('Nouveau remplacemen
 </div>`,body=>{
  body.querySelector('[data-c=save]').addEventListener('click',async()=>{
   const find=body.querySelector('#repFind').value,replace=body.querySelector('#repReplace').value;
-  const list=(S.state?.rules?.textReplacements||[]).map(r=>({find:r.find,replace:r.replace,enabled:r.enabled!==false}));
+  const list=(activeFormatSettings().textReplacements||[]).map(r=>({find:r.find,replace:r.replace,enabled:r.enabled!==false}));
   list.push({find,replace,enabled:true});
   try{await saveReplacements(list);closeSheet();}catch(err){toast(err.message,'bad');}
  });
@@ -1754,7 +1761,7 @@ $('#saveFormat').addEventListener('click',e=>busy(e.currentTarget,'Enregistremen
  try{
   if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');
   const settings={formatTitlePrefix:$('#formatTitlePrefix').value,formatTitleSuffix:$('#formatTitleSuffix').value,formatPromoCode:$('#formatPromoCode').value,formatLinkPrefix:$('#formatLinkPrefix').value,formatCouponTemplate:$('#formatCouponTemplate').value,formatFooterText:$('#formatFooterText').value,formatCouponLinkSpacing:Number($('#formatCouponLinkSpacing').value),formatFooterSpacing:Number($('#formatFooterSpacing').value)};
-  const result=await api('/api/channel-format',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings})});
+  const result=await api('/api/channel-settings',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings})});
   channelFormatState={profileChannelId:channelSyncProfileId,settings:{...activeFormatSettings(),...result.settings}};fmtDirty=false;toast('Format enregistré pour ce canal ✓','ok');renderSettings();
  }
  catch(err){toast(err.message,'bad');}
@@ -1762,17 +1769,11 @@ $('#saveFormat').addEventListener('click',e=>busy(e.currentTarget,'Enregistremen
 async function autoSave(patch){try{await saveSettings(patch,'Enregistré ✓');}catch(err){toast('Échec : '+err.message,'bad');await loadCore();}}
 document.addEventListener('click',async e=>{
  const sw=e.target.closest('.sw[data-setting]');if(!sw||sw.disabled)return;
- const key=sw.dataset.setting,cur=Boolean(['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)?activeFormatSettings()[key]:st()[key]);
+ const key=sw.dataset.setting,cur=Boolean(st()[key]);
  if(!cur&&SW_CONFIRM[key]&&!await confirmSheet(SW_CONFIRM[key],{title:'Attention',ok:'Activer',danger:true}))return;
- sw.disabled=true;S.state.settings[key]=!cur;renderSettings();
- try{
-  if(['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)){
-   if(!channelSyncProfileId||channelSyncProfileId==='all')throw new Error('Sélectionne un canal précis en haut des paramètres.');
-   const result=await api('/api/channel-format',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,settings:{[key]:!cur}})});
-   channelFormatState={profileChannelId:channelSyncProfileId,settings:{...activeFormatSettings(),...result.settings}};toast('Enregistré pour ce canal ✓','ok');renderSettings();
-  }else{await post('/api/settings',{[key]:!cur});toast('Enregistré ✓','ok');await loadCore();}
- }
- catch(err){if(!['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key))S.state.settings[key]=cur;renderSettings();toast('Échec : '+err.message,'bad');}
+ sw.disabled=true;
+ try{await saveSettings({[key]:!cur},'Enregistré pour ce canal ✓');}
+ catch(err){renderSettings();toast('Échec : '+err.message,'bad');}
  finally{sw.disabled=false;}
 });
 $('#windowMinutes').addEventListener('change',e=>autoSave({windowMinutes:Number(e.target.value)}));
@@ -1782,22 +1783,22 @@ $('#similarityThreshold').addEventListener('input',e=>{$('#thresholdLabel').text
 $('#similarityThreshold').addEventListener('change',e=>autoSave({similarityThreshold:Number(e.target.value)/100}));
 
 function renderRules(){
- const items=S.state?.rules?.[ruleKey]||[];
+ const items=activeFormatSettings()[ruleKey]||[];
  $('#ruleList').innerHTML=items.length?items.map((v,i)=>`<span class="rc">${esc(v)}<button type="button" data-rm="${i}" aria-label="Supprimer ${esc(v)}">×</button></span>`).join(''):'<div class="empty" style="width:100%">Aucune règle dans cette liste.</div>';
 }
 $('#ruleChips').addEventListener('click',e=>{const b=e.target.closest('[data-list]');if(!b)return;ruleKey=b.dataset.list;$$('#ruleChips .chip').forEach(x=>x.classList.toggle('on',x===b));renderRules();});
 $('#ruleForm').addEventListener('submit',async e=>{
  e.preventDefault();const v=$('#ruleValue').value.trim();if(!v){toast('Saisis d’abord une règle.','bad');return;}
- try{await post('/api/rules',{list:ruleKey,value:v});$('#ruleValue').value='';toast('Règle ajoutée','ok');await loadCore();}catch(err){toast(err.message,'bad');}
+ try{const items=[...(activeFormatSettings()[ruleKey]||[]),v];await saveSettings({[ruleKey]:items},'Règle ajoutée');$('#ruleValue').value='';}catch(err){toast(err.message,'bad');}
 });
 $('#ruleList').addEventListener('click',async e=>{
- const b=e.target.closest('[data-rm]');if(!b)return;const i=Number(b.dataset.rm),v=(S.state.rules[ruleKey]||[])[i];
+ const b=e.target.closest('[data-rm]');if(!b)return;const i=Number(b.dataset.rm),items=[...(activeFormatSettings()[ruleKey]||[])],v=items[i];
  if(!await confirmSheet(`Supprimer « ${v} » ?`,{title:'Supprimer la règle',ok:'Supprimer',danger:true}))return;
- try{await post('/api/rules',{list:ruleKey,index:i,action:'remove'});toast('Règle supprimée','ok');await loadCore();}catch(err){toast(err.message,'bad');}
+ try{items.splice(i,1);await saveSettings({[ruleKey]:items},'Règle supprimée');}catch(err){toast(err.message,'bad');}
 });
 $('#replacementList').addEventListener('click',async e=>{
  const tg=e.target.closest('[data-rtoggle]'),del=e.target.closest('[data-rdel]');
- const items=(S.state?.rules?.textReplacements||[]).map(r=>({find:r.find,replace:r.replace,enabled:r.enabled!==false}));
+ const items=(activeFormatSettings().textReplacements||[]).map(r=>({find:r.find,replace:r.replace,enabled:r.enabled!==false}));
  if(tg){
   const i=Number(tg.dataset.rtoggle);if(!items[i])return;
   items[i].enabled=!items[i].enabled;
