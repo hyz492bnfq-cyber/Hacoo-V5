@@ -4575,7 +4575,7 @@ app.post('/api/assistant/chat', async (req, res) => {
 
 app.post('/api/assistant/apply', (req, res) => {
   try {
-    const settings = saveChannelFormatSettings(req.body?.profileChannelId, req.body?.settingsPatch);
+    const settings = saveChannelProfileSettings(req.body?.profileChannelId, req.body?.settingsPatch);
     aiEvent('assistant_config_applied', 'Proposition de format appliquée depuis le dashboard', { fields: Object.keys(req.body?.settingsPatch || {}), profileChannelId: String(req.body?.profileChannelId || '') });
     res.json({ ok: true, settings });
   } catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
