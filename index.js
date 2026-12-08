@@ -3035,7 +3035,11 @@ async function activeResenderClient() {
         return;
       }
       await forwardChannelSyncAutomatically(resenderRuntime.client, connection, messages);
-    }, (error, connection) => console.error('Resender CHANNEL SYNC:', connection?.id || 'connexion inconnue', String(error?.message || error)));
+    }, (error, connection) => {
+      const reason = String(error?.errorMessage || error?.message || error).slice(0, 300);
+      console.error('Resender CHANNEL SYNC:', connection?.id || 'connexion inconnue', reason);
+      notifyAdmin(`CHANNEL SYNC · ${connection?.id || 'connexion inconnue'} : ${reason}`).catch(() => {});
+    });
     resenderWatching = true;
   }
   return resenderRuntime.client;
@@ -3250,7 +3254,8 @@ async function forwardChannelSyncAutomatically(client, connection, messages) {
     deliveryKey, connectionId: String(connection.id || ''), mode: 'automatic', status: 'sending',
     sourceChatId: String(connection.sourceChatId), destinationChatId: String(connection.destinationChatId),
     sourceMessageIds: ordered.map(message => Number(message.id)), messageCount: ordered.length,
-    text: String(ordered.find(message => message.message)?.message || ''), receivedAt: new Date().toISOString()
+    text: String(ordered.find(message => message.message)?.message || ''),
+    rules: normalizeChannelSyncRules(connection.rules), receivedAt: new Date().toISOString()
   };
   rememberChannelSyncDelivery(deliveryKey);
   recordChannelSyncHistory(item);
@@ -3267,7 +3272,12 @@ async function forwardChannelSyncAutomatically(client, connection, messages) {
   } catch (error) {
     item.status = channelSyncDefiniteFailure(error) ? 'failed' : 'uncertain';
     item.lastError = String(error?.errorMessage || error?.description || error?.message || error).slice(0, 400);
-    item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow();
+    item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item);
+    if (item.status === 'failed' && !(data.channelSyncQueue || []).some(row => row.deliveryKey === deliveryKey)) {
+      data.channelSyncQueue.push({ ...item, id: `syncq-${item.id}` });
+      data.channelSyncQueue = data.channelSyncQueue.slice(-500);
+    }
+    saveNow();
     throw error;
   }
 }
