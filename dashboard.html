@@ -1243,13 +1243,13 @@ function renderChannelSync(){
  $('#syncQueue').innerHTML=(syncState.queue||[]).length?syncState.queue.map(item=>`<article class="manual-card" data-sync-id="${esc(item.id)}"><div class="row between"><b>${esc(channelLabel(item.destinationChatId))}</b><span class="manual-status ${esc(item.status)}">${esc(queueStatus[item.status]||item.status)}</span></div><div class="manual-meta"><span>${esc(fdate(item.receivedAt))}</span><span>${nf(item.messageCount)} élément(s)</span><span>${item.mode==='manual'?'Mode manuel':'Mode automatique'}</span></div><div class="manual-text">${esc(item.text||'Média sans texte')}</div>${item.lastError?`<div class="small" style="color:var(--danger)">${esc(item.lastError)}</div>`:''}<div class="manual-actions">${['pending','failed'].includes(item.status)?'<button class="btn sm" data-sync-action="edit">Modifier</button>':''}<button class="btn primary" data-sync-action="publish" ${['uncertain','sending','blocked'].includes(item.status)?'disabled':''}>${item.status==='failed'?'Réessayer':'Publier'}</button></div></article>`).join(''):'<div class="empty">Aucune publication en attente pour ce profil.</div>';
  const historyStatus={sent:'Transférée',filtered:'Ignorée par les règles',failed:'Échec',uncertain:'À vérifier',blocked:'Bloquée'};
  $('#syncHistory').innerHTML=(syncState.history||[]).length?syncState.history.slice(0,30).map(item=>`<div class="manual-card"><div class="row between"><b>${esc(channelLabel(item.destinationChatId))}</b><span class="manual-status ${esc(item.status)}">${esc(historyStatus[item.status]||item.status)}</span></div><div class="manual-meta"><span>${esc(fdate(item.sentAt||item.receivedAt))}</span><span>${nf(item.messageCount)} élément(s)</span></div>${item.lastError?`<div class="small muted">${esc(item.lastError)}</div>`:''}</div>`).join(''):'<div class="empty">Aucun transfert enregistré pour ce profil.</div>';
- const removableQueue=(syncState.queue||[]).filter(item=>['pending','failed'].includes(item.status)).length;
- const removableHistory=(syncState.history||[]).filter(item=>item.status==='failed').length;
+ const removableQueue=(syncState.queue||[]).filter(item=>['pending','failed'].includes(item.status));
+ const removableHistory=(syncState.history||[]).filter(item=>item.status==='failed');
+ const removableCount=new Set([...removableQueue,...removableHistory].map(item=>item.deliveryKey||item.id)).size;
  const clearButton=$('#syncClearUnsent');
  if(clearButton){
-  const total=removableQueue+removableHistory;
-  clearButton.disabled=total===0;
-  clearButton.textContent=total?`Supprimer ${total} élément(s)`:'Rien à nettoyer';
+  clearButton.disabled=removableCount===0;
+  clearButton.textContent=removableCount?`Supprimer ${removableCount} publication(s)`:'Rien à nettoyer';
  }
 }
 async function loadChannelSync(){
