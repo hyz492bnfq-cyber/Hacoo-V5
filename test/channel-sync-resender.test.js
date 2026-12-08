@@ -281,3 +281,28 @@ test('Diagnostic distingue les groupes des canaux de diffusion', async () => {
   const result = await inspectDestinationPermissions(client, '-1002');
   assert.equal(result.canPublish, true); assert.equal(result.kind, 'groupe');
 });
+
+
+test('Resender applique les modes indépendamment et prend en compte une nouvelle connexion sans redémarrage', async () => {
+  const handlers = [];
+  const delivered = [];
+  const connections = [
+    { id: 'hacoo-base', enabled: true, sourceChatId: '-10055', destinationChatId: '-10066', mode: 'manual' }
+  ];
+  const watcher = watchConnections(
+    { addEventHandler(handler) { handlers.push(handler); } },
+    () => connections,
+    async (connection) => delivered.push({ id: connection.id, mode: connection.mode })
+  );
+  const first = { id: 201, peerId: { className: 'PeerChannel', channelId: 55n }, message: 'post', out: false };
+  await handlers[0]({ message: first });
+  connections.push({ id: 'boonbuy-new', enabled: true, sourceChatId: '-10077', destinationChatId: '-10088', mode: 'automatic' });
+  const second = { id: 202, peerId: { className: 'PeerChannel', channelId: 77n }, message: 'nouveau post', out: false };
+  await handlers[0]({ message: second });
+  assert.deepEqual(delivered, [
+    { id: 'hacoo-base', mode: 'manual' },
+    { id: 'boonbuy-new', mode: 'automatic' }
+  ]);
+  assert.equal(watcher.getStats()['hacoo-base'].detectedPosts, 1);
+  assert.equal(watcher.getStats()['boonbuy-new'].detectedPosts, 1);
+});
