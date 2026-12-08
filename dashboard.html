@@ -909,8 +909,8 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
         <p class="small muted">Connecte ton compte Telegram personnel, puis actualise la liste : choisis les canaux source et destination ci-dessous.</p>
         <div id="syncConnections" class="list"></div>
         <div class="btnrow"><button class="btn" id="addSync" type="button">Ajouter une connexion</button><button class="btn primary" id="saveSync" type="button">Enregistrer CHANNEL SYNC</button><button class="btn" id="copyRecentSync" type="button">Copier les derniers posts</button></div>
-        <div class="set"><div class="tx"><b>Compte personnel Resender</b><span id="syncResenderStatus">Connexion Telegram personnelle requise.</span></div><button class="btn sm" id="connectResender" type="button">Connecter</button><button class="btn sm" id="refreshResenderChats" type="button">Actualiser la liste</button></div>
-        <div class="small muted" id="syncNote"></div><div id="syncQueue" class="list"></div><div class="set-title">Historique CHANNEL SYNC</div><div id="syncHistory" class="list"></div>
+        <div class="set"><div class="tx"><b>Compte personnel Resender</b><span id="syncResenderStatus">Connexion Telegram personnelle requise.</span></div><button class="btn sm" id="connectResender" type="button">Connecter</button><button class="btn sm" id="refreshResenderChats" type="button">Actualiser la liste</button><button class="btn sm" id="diagnoseResender" type="button">Diagnostiquer les droits</button></div>
+        <div class="small muted" id="syncNote"></div><div class="list" id="syncDiagnostics" aria-live="polite"></div><div id="syncQueue" class="list"></div><div class="set-title">Historique CHANNEL SYNC</div><div id="syncHistory" class="list"></div>
       </div></div></details>
 </div>
 <div class="set-title">Données et sauvegarde</div>
@@ -1237,6 +1237,17 @@ $('#saveSync').addEventListener('click',async e=>busy(e.currentTarget,'Enregistr
 }));
 $('#connectResender').addEventListener('click',()=>openSheet('Connexion Resender',`<div class="fgrid"><p class="small muted">Entre ton numéro au format international. Cette connexion utilise ton compte personnel pour lire et republier les posts.</p><input id="resenderPhone" type="tel" placeholder="+336…"><button class="btn primary" id="resenderStart" type="button">Recevoir le code</button></div>`,body=>{$('#resenderStart',body).addEventListener('click',async()=>{try{await post('/api/channel-sync/resender/start',{phone:$('#resenderPhone',body).value});openSheet('Code Telegram',`<div class="fgrid"><input id="resenderCode" inputmode="numeric" placeholder="Code"><button class="btn primary" id="resenderVerify" type="button">Valider</button></div>`,codeBody=>{$('#resenderVerify',codeBody).addEventListener('click',async()=>{try{await post('/api/channel-sync/resender/verify',{code:$('#resenderCode',codeBody).value});closeSheet();toast('Compte connecté et surveillance activée.','ok');await loadChannelSync();}catch(err){if(!err.message.includes('deux étapes'))return toast(err.message,'bad');const password=prompt('Mot de passe Telegram à deux étapes :');if(!password)return;try{await post('/api/channel-sync/resender/password',{password});closeSheet();toast('Compte connecté et surveillance activée.','ok');await loadChannelSync();}catch(e){toast(e.message,'bad');}}});});}catch(err){toast(err.message,'bad');}});}));
 $('#refreshResenderChats').addEventListener('click',async e=>busy(e.currentTarget,'Chargement…',async()=>{try{await post('/api/channel-sync/resender/chats');toast('Liste actualisée.','ok');await loadChannelSync();}catch(err){toast(err.message,'bad');}}));
+$('#diagnoseResender').addEventListener('click',async e=>busy(e.currentTarget,'Vérification…',async()=>{
+ try{
+  const result=await api('/api/channel-sync/diagnostics');
+  const statusLabel={ready:'Droits OK',missing_permission:'Droit de publication manquant',unreachable:'Destination inaccessible',invalid:'Configuration incomplète'};
+  const account=result.account||{},identity=[account.firstName,account.username].filter(Boolean).join(' ');
+  $('#syncDiagnostics').innerHTML='<article class="manual-card"><b>Compte Resender vérifié</b><div class="manual-meta">'+esc(identity||'Compte Telegram connecté')+(account.phone?' · '+esc(account.phone):'')+'</div></article>'+(result.connections||[]).map(c=>'<article class="manual-card"><div class="row between"><b>'+esc(c.title||c.destinationChatId||c.id)+'</b><span class="manual-status '+(c.status==='ready'?'sent':'failed')+'">'+esc(statusLabel[c.status]||c.status)+'</span></div><div class="manual-meta">'+esc(c.sourceChatId)+' → '+esc(c.destinationChatId)+' · '+esc(c.mode)+(c.enabled?' · active':' · désactivée')+'</div>'+(c.reason?'<div class="small" style="color:var(--danger)">'+esc(c.reason)+'</div>':'<div class="small muted">Le compte peut publier sur cette destination.</div>')+'</article>').join('');
+  if(!(result.connections||[]).length)$('#syncDiagnostics').innerHTML='<div class="empty">Aucune connexion CHANNEL SYNC à vérifier.</div>';
+  toast('Diagnostic terminé.','ok');
+ }catch(err){$('#syncDiagnostics').innerHTML='<article class="manual-card"><b>Diagnostic impossible</b><div class="small" style="color:var(--danger)">'+esc(err.message)+'</div></article>';toast(err.message,'bad');}
+}));
+
 function pollSyncImport(tries=20){if(!tries)return;setTimeout(async()=>{await loadChannelSync();if(syncState.imports?.[0]?.status==='running'||syncState.imports?.[0]?.status==='queued')pollSyncImport(tries-1);},2000);}
 $('#copyRecentSync').addEventListener('click',()=>{
  const label=id=>channelLabel(id);
