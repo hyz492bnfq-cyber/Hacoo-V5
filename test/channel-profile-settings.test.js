@@ -62,7 +62,8 @@ test('les mises à jour de profil sont validées et limitées aux paramètres au
     cleanLinks: true, manualPublicationMode: true, windowMinutes: 60,
     bannedWords: ['spam'], textReplacements: [{ find: 'A', replace: 'B', enabled: true }]
   });
-  assert.throws(() => validateChannelProfileSettingsPatch({ botPaused: true }, defaults), /Paramètres de canal|autorisé/);
+  assert.deepEqual(validateChannelProfileSettingsPatch({ botPaused: true }, defaults), { botPaused: true });
+  assert.throws(() => validateChannelProfileSettingsPatch({ globalBotPaused: true }, defaults), /Paramètre non autorisé/);
   assert.throws(() => validateChannelProfileSettingsPatch({ cleanLinks: 'true' }, defaults), /booléenne/);
   assert.throws(() => validateChannelProfileSettingsPatch({ windowMinutes: 2 }, defaults), /Fenêtre/);
   assert.equal(CHANNEL_PROFILE_SETTING_KEYS.includes('textReplacements'), true);
