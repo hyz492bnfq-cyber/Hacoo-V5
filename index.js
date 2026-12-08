@@ -1125,17 +1125,17 @@ async function imageHash(ctx, message) {
 }
 
 function visualEvidenceForDuplicate(messages, candidate) {
-  const currentIds = new Set((messages || []).map(message => message.message_id));
-  const current = (data.imageHashes || []).filter(item => currentIds.has(item.messageId));
-  // Sans photo dans la publication actuelle, le contrôle visuel ne s'applique pas.
-  if (!current.length) return { strong: true, reason: 'Publication sans photo' };
   const channelId = String(messages?.[0]?.chat?.id || CHANNEL_ID);
-  const current = (data.imageHashes || []).filter(item => String(item.chatId || CHANNEL_ID) === channelId && currentIds.has(item.messageId));
-  // Sans photo dans la publication actuelle, le contrôle visuel ne s'applique pas.
+  const currentIds = new Set((messages || []).map(message => message.message_id));
+  const current = (data.imageHashes || []).filter(item =>
+    String(item.chatId || CHANNEL_ID) === channelId && currentIds.has(item.messageId)
+  );
   if (!current.length) return { strong: true, reason: 'Publication sans photo' };
   const previous = (data.imageHashes || []).filter(item =>
-    String(item.chatId || CHANNEL_ID) === channelId && ((candidate?.messageId != null && item.messageId === candidate.messageId) ||
-    (candidate?.photoFileId && item.fileId === candidate.photoFileId)
+    String(item.chatId || CHANNEL_ID) === channelId && (
+      (candidate?.messageId != null && item.messageId === candidate.messageId) ||
+      (candidate?.photoFileId && item.fileId === candidate.photoFileId)
+    )
   );
   return strongVisualDuplicateEvidence(current, previous);
 }
