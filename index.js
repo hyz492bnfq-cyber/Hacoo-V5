@@ -2913,7 +2913,7 @@ async function publishManualPublication(item) {
         const m = sendMessages[index];
         const caption = index === 0 ? (item.text || '') : (m.caption || '');
         let sent;
-        const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || []) : (m.caption_entities || undefined);
+        const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || [], publicationSettings) : (m.caption_entities || undefined);
         if (m.photo) sent = await bot.api.sendPhoto(CHANNEL_ID, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.video) sent = await bot.api.sendVideo(CHANNEL_ID, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.document) sent = await bot.api.sendDocument(CHANNEL_ID, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
@@ -2921,7 +2921,7 @@ async function publishManualPublication(item) {
         else if (m.audio) sent = await bot.api.sendAudio(CHANNEL_ID, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.voice) sent = await bot.api.sendVoice(CHANNEL_ID, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.sticker) sent = await bot.api.sendSticker(CHANNEL_ID, m.sticker.file_id);
-        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationEntities(item.text || '', m.entities || []), link_preview_options: { is_disabled: false } });
+        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
         if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
       }
     }
