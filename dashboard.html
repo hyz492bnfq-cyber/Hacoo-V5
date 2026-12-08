@@ -1693,7 +1693,7 @@ async function loadChannelFormat(){try{const profileId=channelSyncProfileId||'al
 function renderSettings(){
  if(!S.state)return;
  const s=st(),r=rt(),f=activeFormatSettings();
- $('.sw[data-setting]').forEach(b=>{const key=b.dataset.setting;const on=Boolean(['formatEnabled','formatFooterEnabled'].includes(key)?f[key]:s[key]);b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));});
+ $('.sw[data-setting]').forEach(b=>{const key=b.dataset.setting;const on=Boolean(['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)?f[key]:s[key]);b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));});
  $('#windowMinutes').value=String(s.windowMinutes||15);
  $('#duplicateMode').value=s.duplicateMode||'similar';
  $('#similarityThreshold').value=Math.round(Number(s.similarityThreshold||.72)*100);
@@ -1762,7 +1762,7 @@ $('#saveFormat').addEventListener('click',e=>busy(e.currentTarget,'Enregistremen
 async function autoSave(patch){try{await saveSettings(patch,'Enregistré ✓');}catch(err){toast('Échec : '+err.message,'bad');await loadCore();}}
 document.addEventListener('click',async e=>{
  const sw=e.target.closest('.sw[data-setting]');if(!sw||sw.disabled)return;
- const key=sw.dataset.setting,cur=Boolean(st()[key]);
+ const key=sw.dataset.setting,cur=Boolean(['formatEnabled','formatFooterEnabled','formatFooterItalic'].includes(key)?activeFormatSettings()[key]:st()[key]);
  if(!cur&&SW_CONFIRM[key]&&!await confirmSheet(SW_CONFIRM[key],{title:'Attention',ok:'Activer',danger:true}))return;
  sw.disabled=true;S.state.settings[key]=!cur;renderSettings();
  try{
