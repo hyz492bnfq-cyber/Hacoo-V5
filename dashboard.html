@@ -949,7 +949,7 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
         <div id="syncConnections" class="list"></div>
         <div class="btnrow"><button class="btn" id="addSync" type="button">Ajouter une connexion</button><button class="btn primary" id="saveSync" type="button">Enregistrer CHANNEL SYNC</button><button class="btn" id="copyRecentSync" type="button">Copier les derniers posts</button></div>
         <div class="set"><div class="tx"><b>Compte personnel Resender</b><span id="syncResenderStatus">Connexion Telegram personnelle requise.</span></div><button class="btn sm" id="connectResender" type="button">Connecter</button><button class="btn sm" id="refreshResenderChats" type="button">Actualiser la liste</button><button class="btn sm" id="diagnoseResender" type="button">Diagnostiquer les droits</button></div>
-        <div class="small muted" id="syncNote"></div><div class="list" id="syncDiagnostics" aria-live="polite"></div><div id="syncQueue" class="list"></div><div class="set-title">Historique CHANNEL SYNC</div><div id="syncHistory" class="list"></div>
+        <div class="small muted" id="syncNote"></div><div class="list" id="syncDiagnostics" aria-live="polite"></div><div id="syncQueue" class="list"></div><div class="set"><div class="tx"><b>Nettoyer la file</b><span>Supprime les publications en attente ou en échec du profil sélectionné.</span></div><button class="btn danger" id="syncClearUnsent" type="button">Nettoyer</button></div><div class="set-title">Historique CHANNEL SYNC</div><div id="syncHistory" class="list"></div>
       </div></div></details>
 </div>
 <div class="set-title">Données et sauvegarde</div>
@@ -1243,6 +1243,14 @@ function renderChannelSync(){
  $('#syncQueue').innerHTML=(syncState.queue||[]).length?syncState.queue.map(item=>`<article class="manual-card" data-sync-id="${esc(item.id)}"><div class="row between"><b>${esc(channelLabel(item.destinationChatId))}</b><span class="manual-status ${esc(item.status)}">${esc(queueStatus[item.status]||item.status)}</span></div><div class="manual-meta"><span>${esc(fdate(item.receivedAt))}</span><span>${nf(item.messageCount)} élément(s)</span><span>${item.mode==='manual'?'Mode manuel':'Mode automatique'}</span></div><div class="manual-text">${esc(item.text||'Média sans texte')}</div>${item.lastError?`<div class="small" style="color:var(--danger)">${esc(item.lastError)}</div>`:''}<div class="manual-actions">${['pending','failed'].includes(item.status)?'<button class="btn sm" data-sync-action="edit">Modifier</button>':''}<button class="btn primary" data-sync-action="publish" ${['uncertain','sending','blocked'].includes(item.status)?'disabled':''}>${item.status==='failed'?'Réessayer':'Publier'}</button></div></article>`).join(''):'<div class="empty">Aucune publication en attente pour ce profil.</div>';
  const historyStatus={sent:'Transférée',filtered:'Ignorée par les règles',failed:'Échec',uncertain:'À vérifier',blocked:'Bloquée'};
  $('#syncHistory').innerHTML=(syncState.history||[]).length?syncState.history.slice(0,30).map(item=>`<div class="manual-card"><div class="row between"><b>${esc(channelLabel(item.destinationChatId))}</b><span class="manual-status ${esc(item.status)}">${esc(historyStatus[item.status]||item.status)}</span></div><div class="manual-meta"><span>${esc(fdate(item.sentAt||item.receivedAt))}</span><span>${nf(item.messageCount)} élément(s)</span></div>${item.lastError?`<div class="small muted">${esc(item.lastError)}</div>`:''}</div>`).join(''):'<div class="empty">Aucun transfert enregistré pour ce profil.</div>';
+ const removableQueue=(syncState.queue||[]).filter(item=>['pending','failed'].includes(item.status)).length;
+ const removableHistory=(syncState.history||[]).filter(item=>item.status==='failed').length;
+ const clearButton=$('#syncClearUnsent');
+ if(clearButton){
+  const total=removableQueue+removableHistory;
+  clearButton.disabled=total===0;
+  clearButton.textContent=total?`Supprimer ${total} élément(s)`:'Rien à nettoyer';
+ }
 }
 async function loadChannelSync(){
  try{
@@ -1306,6 +1314,20 @@ $('#syncQueue').addEventListener('click',async e=>{
   return;
  }
  openSheet('Modifier la publication CHANNEL SYNC',`<div class="fgrid"><p class="small muted">Le premier texte ou la première légende sera modifié avant le transfert. Les médias restent identiques.</p><textarea id="syncEditText" rows="9" maxlength="4000">${esc(item.text||'')}</textarea><button class="btn primary" id="syncEditSave" type="button">Enregistrer</button></div>`,body=>{$('#syncEditSave',body).addEventListener('click',async()=>{try{await api('/api/channel-sync/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify({text:$('#syncEditText',body).value})});closeSheet();toast('Modification enregistrée.','ok');await loadChannelSync();}catch(err){toast(err.message,'bad');}});});
+});
+$('#syncClearUnsent').addEventListener('click',async e=>{
+ const queueCount=(syncState.queue||[]).filter(item=>['pending','failed'].includes(item.status)).length;
+ const historyCount=(syncState.history||[]).filter(item=>item.status==='failed').length;
+ if(!queueCount&&!historyCount)return;
+ const scope=channelSyncProfileId==='all'?'tous les canaux':channelLabel(channelSyncProfileId);
+ if(!confirm(`Supprimer ${queueCount} publication(s) de la file et ${historyCount} échec(s) de l’historique pour ${scope} ? Les transferts réussis et les envois incertains/en cours seront conservés.`))return;
+ await busy(e.currentTarget,'Nettoyage…',async()=>{
+  try{
+   const result=await api('/api/channel-sync/queue?profileChannelId='+encodeURIComponent(channelSyncProfileId),{method:'DELETE'});
+   toast(`Nettoyage terminé : ${result.removedQueue} élément(s) de la file et ${result.removedHistory} échec(s) d’historique supprimés.`,'ok');
+   await loadChannelSync();
+  }catch(err){toast(err.message,'bad');}
+ });
 });
 /* ============ Zone de danger : purge complète du canal ============ */
 function purgeStatusText(job){
