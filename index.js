@@ -44,6 +44,7 @@ const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
 const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
 const { CHANNEL_SYNC_RULE_KEYS, normalizeChannelSyncRules, buildChannelSyncRuleSettings, toModerationMessage } = require('./lib/channel-sync-rules');
+const { mergeProfileConnections } = require('./lib/channel-sync-profiles');
 
 let sharp;
 try {
@@ -4836,9 +4837,8 @@ app.put('/api/hacoo-auto-append', (req, res) => {
 app.get('/api/channel-sync', async (req, res) => {
   const profiles = channelSyncProfiles();
   const chats = [...new Map([...(data.channelSyncChats || []), ...profiles, { id: CHANNEL_ID, name: 'Canal principal', type: 'canal' }].map(item => [String(item.id), item])).values()];
-  const profileChannelId = String(req.query.profileChannelId || 'all');
-  const validProfile = profileChannelId === 'all' || profiles.some(profile => profile.id === profileChannelId);
-  if (!validProfile) return res.status(400).json({ error: 'Profil de canal inconnu.' });
+  const requestedProfileId = String(req.query.profileChannelId || 'all');
+  const profileChannelId = requestedProfileId === 'all' || profiles.some(profile => profile.id === requestedProfileId) ? requestedProfileId : 'all';
   const inProfile = item => profileChannelId === 'all' || String(item.destinationChatId) === profileChannelId;
   res.set('Cache-Control', 'no-store');
   res.json({
@@ -4865,10 +4865,9 @@ app.put('/api/channel-sync', (req, res) => {
   }));
   if (connections.some(item => !/^-?\d+$/u.test(item.sourceChatId) || !/^-?\d+$/u.test(item.destinationChatId) || item.sourceChatId === item.destinationChatId || !['automatic', 'manual'].includes(item.mode))) return res.status(400).json({ error: 'Chaque connexion doit avoir deux canaux/groupes différents et un mode valide.' });
   if (profileChannelId !== 'all' && connections.some(item => item.destinationChatId !== profileChannelId)) return res.status(400).json({ error: 'La destination doit correspondre au profil de canal sélectionné.' });
-  const preserved = profileChannelId === 'all' ? [] : channelSyncConnections().filter(item => String(item.destinationChatId) !== profileChannelId);
-  const merged = [...preserved, ...connections];
-  if (new Set(merged.map(item => `${item.sourceChatId}:${item.destinationChatId}`)).size !== merged.length) return res.status(400).json({ error: 'Cette connexion existe déjà.' });
-  if (merged.length > 50) return res.status(400).json({ error: 'Maximum 50 connexions CHANNEL SYNC au total.' });
+  let merged;
+  try { merged = mergeProfileConnections(channelSyncConnections(), connections, profileChannelId); }
+  catch (error) { return res.status(400).json({ error: String(error?.message || error) }); }
   data.channelSyncConnections = merged;
   saveNow();
   res.json({ ok: true, connections: connections, allConnections: merged });
