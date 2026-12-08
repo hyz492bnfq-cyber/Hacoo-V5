@@ -18,7 +18,7 @@ const { parseChannelRegistry } = require('./lib/multichannel');
 const publicationVault = require('./lib/publication-vault');
 const { inspectPublication } = require('./lib/prepublication');
 const { normalizeReplacements, applyTextReplacements } = require('./lib/text-replacements');
-const { CHANNEL_FORMAT_KEYS, resolveChannelFormat, migrateChannelFormats, validateChannelFormatPatch } = require('./lib/channel-format-settings');
+const { CHANNEL_PROFILE_KEYS, resolveChannelProfile, migrateChannelProfiles, validateChannelProfilePatch } = require('./lib/channel-profile-settings');
 const { cleanPresentationLine, removeRepeatedPublicationLines, hasAffiliateDisclosure, hasPublicationLink, hasSubstantivePublicationText, removeAffiliateDisclosureLines } = require('./lib/presentation-cleaner');
 const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line');
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
@@ -166,6 +166,8 @@ const DEFAULTS = {
   formatFooterItalic: true,
   channelFormatSettings: {},
   channelFormatSettingsVersion: 0,
+  channelProfileSettings: {},
+  channelProfileSettingsVersion: 0,
 
   bannedWords: [],
   blockedPhrases: [],
@@ -271,6 +273,8 @@ function normalizeData(saved) {
 
   if (!out.channelFormatSettings || typeof out.channelFormatSettings !== 'object' || Array.isArray(out.channelFormatSettings)) out.channelFormatSettings = {};
   out.channelFormatSettingsVersion = Number.isInteger(Number(out.channelFormatSettingsVersion)) ? Number(out.channelFormatSettingsVersion) : 0;
+  if (!out.channelProfileSettings || typeof out.channelProfileSettings !== 'object' || Array.isArray(out.channelProfileSettings)) out.channelProfileSettings = {};
+  out.channelProfileSettingsVersion = Number.isInteger(Number(out.channelProfileSettingsVersion)) ? Number(out.channelProfileSettingsVersion) : 0;
 
   // Migration non destructive de l'ancien emplacement singleton.
   if (!out.pendingPhotoGroups.length && saved.pendingPhotoGroup?.anchor) {
@@ -853,22 +857,21 @@ function transformPublicationText(text, maxLength = 4096, entities = [], setting
   return formatPostText(replacedText, maxLength, entities, settings);
 }
 
-function channelFormatSettingsFor(profileId) {
-  return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS) };
+function channelProfileSettingsFor(profileId) {
+  return { ...data, ...resolveChannelProfile(data, profileId, DEFAULTS) };
 }
-function saveChannelFormatSettings(profileId, patch) {
+function channelFormatSettingsFor(profileId) { return channelProfileSettingsFor(profileId); }
+function saveChannelProfileSettings(profileId, patch) {
   const id = String(profileId || '').trim();
-  if (!id || id === 'all') throw new Error('Sélectionne un canal précis avant d’enregistrer sa mise en forme.');
+  if (!id || id === 'all') throw new Error('Sélectionne un canal précis avant d’enregistrer ses paramètres.');
   const profiles = channelSyncProfiles();
   if (!profiles.some(profile => String(profile.id) === id)) throw new Error('Le canal sélectionné est introuvable. Actualise la liste des canaux.');
-  const safePatch = validateChannelFormatPatch(patch);
-  if (Number(data.channelFormatSettingsVersion || 0) < 1) migrateChannelFormats(data, profiles.map(profile => profile.id), id, DEFAULTS);
-  const current = data.channelFormatSettings[id] && typeof data.channelFormatSettings[id] === 'object'
-    ? data.channelFormatSettings[id]
-    : resolveChannelFormat({ ...data, channelFormatSettingsVersion: 1 }, id, DEFAULTS);
-  data.channelFormatSettings[id] = { ...current, ...safePatch };
+  const safePatch = validateChannelProfilePatch(patch);
+  if (Number(data.channelProfileSettingsVersion || 0) < 1) migrateChannelProfiles(data, profiles.map(profile => profile.id), id, DEFAULTS);
+  const current = resolveChannelProfile({ ...data, channelProfileSettingsVersion: 1 }, id, DEFAULTS);
+  data.channelProfileSettings[id] = { ...current, ...safePatch };
   saveNow();
-  return data.channelFormatSettings[id];
+  return data.channelProfileSettings[id];
 }
 function channelSyncRuleSettings(connection) {
   const base = channelFormatSettingsFor(connection?.destinationChatId);
@@ -1794,12 +1797,13 @@ async function processMessages(ctx, messages, options = {}) {
   }
 
   const first = messages[0];
+  const profileSettings = channelProfileSettingsFor(first.chat?.id);
   // Les albums natifs peuvent eux aussi porter leur légende sur un média
   // autre que le premier. Les messages indépendants ont déjà été séparés plus haut.
   const captionSource = messages.find(message => msgText(message).trim()) || first;
   const groupId = first.media_group_id || null;
 
-  if (!data.enabled || data.botPaused) {
+  if (!data.enabled || data.botPaused || profileSettings.enabled === false) {
     // Important: a paused task is deferred, never marked completed by the queue worker.
     // Counters are not incremented until the task is actually processed, avoiding double counts on resume.
     saveData();
@@ -1812,7 +1816,7 @@ async function processMessages(ctx, messages, options = {}) {
   errorBurst = 0;
 
   const reason = messages
-    .map(message => moderationReason(message))
+    .map(message => moderationReason(message, profileSettings))
     .find(Boolean);
 
   if (reason) {
@@ -1822,7 +1826,7 @@ async function processMessages(ctx, messages, options = {}) {
     return;
   }
 
-  if (data.duplicates) {
+  if (profileSettings.duplicates) {
     const text = msgText(captionSource);
     const currentPhotoFileId = messages
       .find(message => message.photo?.length)
@@ -1836,20 +1840,20 @@ async function processMessages(ctx, messages, options = {}) {
       textCandidate = findTextDuplicate(text, groupId, first.message_id, currentPhotoFileId);
     }
 
-    if (data.duplicateImages) {
+    if (profileSettings.duplicateImages) {
       for (const message of messages) {
         if (message.photo?.length) await findImageDuplicate(ctx, message);
       }
     }
 
-    if (groupId && data.duplicateAlbums) {
+    if (groupId && profileSettings.duplicateAlbums) {
       const signatures = messages
         .map(message => message.photo?.at(-1)?.file_unique_id || message.video?.file_unique_id || '')
         .filter(Boolean)
         .sort();
       if (signatures.length) {
         const signature = signatures.join(':');
-        const cutoff = Date.now() - Number(data.windowMinutes) * 60000;
+        const cutoff = Date.now() - Number(profileSettings.windowMinutes) * 60000;
         data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
         const exactAlbumMatch = data.albumSeen.find(item => item.signature === signature);
         if (exactAlbumMatch) {
@@ -1914,11 +1918,11 @@ async function processMessages(ctx, messages, options = {}) {
         text: String(textCandidate.original || '').slice(0, 500),
         reason: 'Ressemblance textuelle déterministe : vérification non destructive requise'
       };
-      if (data.logHistory) addDuplicate({
+      if (profileSettings.logHistory) addDuplicate({
         reason: 'Candidat de doublon à vérifier', type: 'Candidat texte', action: 'review',
         originalText: String(textCandidate.original || '').slice(0, 500),
         duplicateText: text.slice(0, 500), originalMessageId: textCandidate.messageId || null,
-        messageId: first.message_id, groupId, confidence: Number(data.similarityThreshold),
+        messageId: first.message_id, groupId, confidence: Number(profileSettings.similarityThreshold),
         aiReason: result.reviewCandidate.reason
       });
     }
@@ -1926,7 +1930,7 @@ async function processMessages(ctx, messages, options = {}) {
     if (match) {
       const visual = visualEvidenceForDuplicate(messages, match);
       if (!visual.strong) {
-        if (data.logHistory) addDuplicate({
+        if (profileSettings.logHistory) addDuplicate({
           reason: 'Candidat de doublon conservé : les photos ne prouvent pas le même article/couleur',
           type: 'Candidat texte ou IA', action: 'review',
           originalText: match.text || '', duplicateText: text.slice(0, 500),
@@ -1966,7 +1970,7 @@ async function processMessages(ctx, messages, options = {}) {
   }
 
   // Convertit les liens Hacoo uniquement si l'option est activée dans le tableau de bord.
-  if (data.hacooLinkReplacementEnabled) {
+  if (profileSettings.hacooLinkReplacementEnabled) {
     const promoLinkCache = new Map();
     const promoLinkErrors = [];
     for (const message of messages) {
@@ -1997,22 +2001,22 @@ async function processMessages(ctx, messages, options = {}) {
 
   let cleaned = false;
 
-  const sourceSettings = channelFormatSettingsFor(first.chat?.id);
+  const sourceSettings = profileSettings;
   if (
-    data.cleanHashtags ||
-    data.cleanLinks ||
-    data.cleanMentions ||
-    data.cleanEmptyLines ||
-    data.cleanEmojis ||
+    profileSettings.cleanHashtags ||
+    profileSettings.cleanLinks ||
+    profileSettings.cleanMentions ||
+    profileSettings.cleanEmptyLines ||
+    profileSettings.cleanEmojis ||
     sourceSettings.formatEnabled ||
     sourceSettings.formatFooterEnabled ||
     messages.some(message => msgText(message).includes('=SASHIMI') || /boonbuy\.com/iu.test(msgText(message)) || (message.entities || message.caption_entities || []).some(entity => entity?.type === 'text_link' && (/boonbuy\.com/iu.test(String(entity.url || '')) || String(entity.url || '').includes('=SASHIMI')))) ||
-    (Array.isArray(data.textReplacements) && data.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
+    (Array.isArray(profileSettings.textReplacements) && profileSettings.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
   ) {
     for (const message of messages) {
       const original = msgText(message);
       const originalEntities = message.entities || message.caption_entities || [];
-      const messageSettings = channelFormatSettingsFor(message.chat?.id);
+      const messageSettings = channelProfileSettingsFor(message.chat?.id);
       const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...data, ...messageSettings });
       const changedEntities = publicationEntities(changed, originalEntities, messageSettings);
       const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
@@ -3375,8 +3379,9 @@ function queueChannelPost(ctx) {
   if ((data.processedMessageIds || []).includes(message.message_id)) return;
 
   const telegramGroupId = message.media_group_id;
+  const channelSettings = channelProfileSettingsFor(message.chat?.id);
   if (!telegramGroupId) {
-    const mode = data.manualPublicationMode ? 'manual' : 'automatic';
+    const mode = channelSettings.manualPublicationMode ? 'manual' : 'automatic';
     if (observeForPhotoGroup(ctx, message, mode)) return;
     if (mode === 'manual') {
       interceptManualPublication(ctx, [message]).catch(error => {
@@ -3398,7 +3403,7 @@ function queueChannelPost(ctx) {
       timer: null,
       startedAt: Date.now(),
       lastMessageAt: Date.now(),
-      mode: data.manualPublicationMode ? 'manual' : 'automatic',
+      mode: channelSettings.manualPublicationMode ? 'manual' : 'automatic',
       attempts: 0,
       state: 'collecting'
     });
@@ -4867,13 +4872,26 @@ app.put('/api/hacoo-auto-append', (req, res) => {
 app.get('/api/channel-format', (req, res) => {
   const profileChannelId = String(req.query.profileChannelId || 'all');
   const profiles = channelSyncProfiles();
-  if (profileChannelId !== 'all' && !profiles.some(profile => String(profile.id) === profileChannelId)) return res.status(400).json({ error: 'Canal de mise en forme introuvable.' });
-  const settings = profileChannelId === 'all' ? data : channelFormatSettingsFor(profileChannelId);
+  if (profileChannelId !== 'all' && !profiles.some(profile => String(profile.id) === profileChannelId)) return res.status(400).json({ error: 'Profil de canal introuvable.' });
+  const settings = profileChannelId === 'all' ? {} : channelProfileSettingsFor(profileChannelId);
   res.set('Cache-Control', 'no-store');
-  res.json({ profileChannelId, settings: Object.fromEntries(CHANNEL_FORMAT_KEYS.map(key => [key, settings[key] ?? DEFAULTS[key]])), profiles });
+  res.json({ profileChannelId, settings: Object.fromEntries(CHANNEL_PROFILE_KEYS.map(key => [key, settings[key] ?? (profileChannelId === 'all' ? undefined : DEFAULTS[key])])), profiles });
 });
 app.put('/api/channel-format', (req, res) => {
-  try { const settings = saveChannelFormatSettings(req.body?.profileChannelId, req.body?.settings); res.json({ ok: true, profileChannelId: String(req.body.profileChannelId), settings }); }
+  try { const settings = saveChannelProfileSettings(req.body?.profileChannelId, req.body?.settings); res.json({ ok: true, profileChannelId: String(req.body.profileChannelId), settings }); }
+  catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
+});
+app.get('/api/channel-settings', (req, res) => {
+  const profileChannelId = String(req.query.profileChannelId || '');
+  if (!profileChannelId || profileChannelId === 'all') return res.status(400).json({ error: 'Sélectionne un canal précis.' });
+  const profiles = channelSyncProfiles();
+  if (!profiles.some(profile => String(profile.id) === profileChannelId)) return res.status(404).json({ error: 'Profil de canal introuvable.' });
+  const settings = channelProfileSettingsFor(profileChannelId);
+  res.set('Cache-Control', 'no-store');
+  res.json({ profileChannelId, settings: Object.fromEntries(CHANNEL_PROFILE_KEYS.map(key => [key, settings[key] ?? DEFAULTS[key]])), profiles });
+});
+app.put('/api/channel-settings', (req, res) => {
+  try { const profileChannelId = String(req.body?.profileChannelId || ''); const settings = saveChannelProfileSettings(profileChannelId, req.body?.settings); res.json({ ok: true, profileChannelId, settings }); }
   catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
 });
 
