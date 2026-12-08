@@ -662,7 +662,8 @@ function msgMediaType(message) {
 }
 
 function recordHistory(entry) {
-  if (!data.logHistory) return;
+  const channelId = String(entry.chatId || CHANNEL_ID);
+  if (!channelProfileSettingsFor(channelId).logHistory) return;
 
   data.deletions.push({
     time: new Date().toISOString(),
@@ -678,6 +679,7 @@ function recordHistory(entry) {
 function addDuplicate(entry) {
   data.duplicateHistory.push({
     time: new Date().toISOString(),
+    chatId: String(entry.chatId || CHANNEL_ID),
     ...entry
   });
 
@@ -1121,13 +1123,14 @@ async function imageHash(ctx, message) {
 
 function visualEvidenceForDuplicate(messages, candidate) {
   const currentIds = new Set((messages || []).map(message => message.message_id));
-  const current = (data.imageHashes || []).filter(item => currentIds.has(item.messageId));
+  const chatId = String(messages?.[0]?.chat?.id || CHANNEL_ID);
+  const current = (data.imageHashes || []).filter(item => String(item.chatId || CHANNEL_ID) === chatId && currentIds.has(item.messageId));
   // Sans photo dans la publication actuelle, le contrôle visuel ne s'applique pas.
   if (!current.length) return { strong: true, reason: 'Publication sans photo' };
-  const previous = (data.imageHashes || []).filter(item =>
+  const previous = (data.imageHashes || []).filter(item => String(item.chatId || CHANNEL_ID) === chatId && (
     (candidate?.messageId != null && item.messageId === candidate.messageId) ||
     (candidate?.photoFileId && item.fileId === candidate.photoFileId)
-  );
+  ));
   return strongVisualDuplicateEvidence(current, previous);
 }
 
@@ -1399,19 +1402,21 @@ async function geminiDuplicateDecision(ctx, currentText, previousEntry, currentM
   }
 }
 
-async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, groupId) {
+async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, groupId, settings = data) {
   if (!GEMINI_API_KEY) {
     return { match: null, reason: 'Gemini non configuré : aucune détection IA effectuée' };
   }
 
   const now = Date.now();
-  const cutoff = now - Number(data.windowMinutes) * 60000;
+  const cutoff = now - Number(settings.windowMinutes) * 60000;
+  const targetChatId = String(currentMessages?.[0]?.chat?.id || CHANNEL_ID);
   const currentIds = new Set((currentMessages || []).map(message => message.message_id));
   const byId = new Map();
 
   function addCandidate(raw, source) {
     const messageId = raw.messageId ?? raw.message_id ?? null;
     if (messageId !== null && currentIds.has(messageId)) return;
+    if (String(raw.chatId || CHANNEL_ID) !== targetChatId) return;
     if (groupId && raw.groupId && raw.groupId === groupId) return;
     const priorText = String(raw.original || raw.originalText || raw.text || raw.key || '');
     if (hasConflictingProductCategories(currentText, priorText)) return;
@@ -1450,7 +1455,7 @@ async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, g
   // Utiliser les hashes visuels des photos actuelles pour faire remonter les
   // candidats qui ressemblent à l'image, même si leur texte est différent.
   const currentHashes = (data.imageHashes || [])
-    .filter(item => currentIds.has(item.messageId) && item.hash)
+    .filter(item => String(item.chatId || CHANNEL_ID) === targetChatId && currentIds.has(item.messageId) && item.hash)
     .map(item => ({ hash: item.hash, colorSignature: item.colorSignature || null }));
   function candidateScore(item) {
     const textScore = similarity(norm(currentText), norm(item.text));
@@ -1563,15 +1568,15 @@ async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, g
   }
 }
 
-function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
+function findTextDuplicate(text, groupId, messageId, photoFileId = null, settings = data, chatId = CHANNEL_ID) {
   if (!text.trim()) return null;
 
   const now = Date.now();
-  const cutoff = now - Number(data.windowMinutes) * 60000;
+  const cutoff = now - Number(settings.windowMinutes) * 60000;
+  const targetChatId = String(chatId || CHANNEL_ID);
+  data.textSeen = data.textSeen.filter(item => item.time >= cutoff && String(item.chatId || CHANNEL_ID) === targetChatId);
 
-  data.textSeen = data.textSeen.filter(item => item.time >= cutoff);
-
-  const key = norm(text, data.compareLinks);
+  const key = norm(text, settings.compareLinks);
   if (!key) return null;
 
   let match = null;
@@ -1585,8 +1590,8 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
 
     const score = key === item.key ? 1 : similarity(key, item.key);
     const eligible = (
-      data.duplicateMode === 'exact' || !data.detectSimilarText
-    ) ? key === item.key : score >= Number(data.similarityThreshold);
+      settings.duplicateMode === 'exact' || !settings.detectSimilarText
+    ) ? key === item.key : score >= Number(settings.similarityThreshold);
 
     if (eligible && score > bestScore) {
       match = item;
@@ -1598,6 +1603,7 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
   data.textSeen.push({
     key,
     time: now,
+    chatId: targetChatId,
     groupId: groupId || null,
     messageId: messageId || null,
     original: text.slice(0, 1200),
@@ -1608,10 +1614,10 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
   return match;
 }
 
-async function findImageDuplicate(ctx, message) {
+async function findImageDuplicate(ctx, message, settings = data) {
   if (
-    !data.duplicateImages ||
-    !data.detectModifiedImages ||
+    !settings.duplicateImages ||
+    !settings.detectModifiedImages ||
     !message.photo?.length
   ) {
     return null;
@@ -1621,8 +1627,9 @@ async function findImageDuplicate(ctx, message) {
   if (!fingerprint?.hash) return null;
   const { hash, colorSignature } = fingerprint;
 
-  const cutoff = Date.now() - Number(data.windowMinutes) * 60000;
-  data.imageHashes = data.imageHashes.filter(item => item.time >= cutoff);
+  const cutoff = Date.now() - Number(settings.windowMinutes) * 60000;
+  const chatId = String(message.chat?.id || CHANNEL_ID);
+  data.imageHashes = data.imageHashes.filter(item => item.time >= cutoff && String(item.chatId || CHANNEL_ID) === chatId);
 
   const currentText = msgText(message);
   const match = data.imageHashes.find(item =>
@@ -1635,6 +1642,7 @@ async function findImageDuplicate(ctx, message) {
   data.imageHashes.push({
     hash,
     colorSignature: colorSignature || null,
+    chatId,
     time: Date.now(),
     originalText: currentText.slice(0, 1200),
     messageId: message.message_id,
@@ -1744,6 +1752,7 @@ async function deleteMessageGroup(ctx, messages, reason) {
 
     recordHistory({
       action: 'deleted',
+      chatId: String(messages[0]?.chat?.id || CHANNEL_ID),
       reason,
       messageId: messages[0].message_id,
       text: preview,
@@ -1755,6 +1764,7 @@ async function deleteMessageGroup(ctx, messages, reason) {
   if (failed) {
     recordHistory({
       action: 'failed',
+      chatId: String(messages[0]?.chat?.id || CHANNEL_ID),
       reason,
       messageId: messages[0].message_id,
       text: preview,
@@ -1847,12 +1857,12 @@ async function processMessages(ctx, messages, options = {}) {
     // ou visuelle n'avait été détectée par les règles déterministes.
     let textCandidate = null;
     if (text.trim()) {
-      textCandidate = findTextDuplicate(text, groupId, first.message_id, currentPhotoFileId);
+      textCandidate = findTextDuplicate(text, groupId, first.message_id, currentPhotoFileId, profileSettings, first.chat?.id);
     }
 
     if (profileSettings.duplicateImages) {
       for (const message of messages) {
-        if (message.photo?.length) await findImageDuplicate(ctx, message);
+        if (message.photo?.length) await findImageDuplicate(ctx, message, profileSettings);
       }
     }
 
@@ -1864,7 +1874,8 @@ async function processMessages(ctx, messages, options = {}) {
       if (signatures.length) {
         const signature = signatures.join(':');
         const cutoff = Date.now() - Number(profileSettings.windowMinutes) * 60000;
-        data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
+        const chatId = String(first.chat?.id || CHANNEL_ID);
+        data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff && String(item.chatId || CHANNEL_ID) === chatId);
         const exactAlbumMatch = data.albumSeen.find(item => item.signature === signature);
         if (exactAlbumMatch) {
           const status = await deleteMessageGroup(ctx, messages, 'Doublon exact : album et fichiers identiques');
@@ -1890,6 +1901,7 @@ async function processMessages(ctx, messages, options = {}) {
           .filter(Boolean);
         data.albumSeen.push({
           signature,
+          chatId: String(first.chat?.id || CHANNEL_ID),
           time: Date.now(),
           text: text.slice(0, 1200),
           messageId: first.message_id,
@@ -1900,7 +1912,7 @@ async function processMessages(ctx, messages, options = {}) {
       }
     }
 
-    const result = await geminiFindDuplicateInHistory(ctx, text, messages, groupId);
+    const result = await geminiFindDuplicateInHistory(ctx, text, messages, groupId, profileSettings);
     let match = result.match;
     // If the broad history pass found no match, use the deterministic text candidate as
     // a narrowly-scoped second opinion. Similarity alone never triggers deletion.
