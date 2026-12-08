@@ -4171,7 +4171,7 @@ app.get('/api/v6/overview', (_req, res) => {
     system: {
       version: '6.4.0',
       telegram: { connectedRecently: Boolean(lastTelegramOk && Number.isFinite(Date.parse(lastTelegramOk)) && Date.now() - Date.parse(lastTelegramOk) < 10 * 60 * 1000) },
-      queue: { pending: (data.pendingJobs || []).length, paused: Boolean(data.botPaused || !data.enabled) }
+      queue: { pending: (data.pendingJobs || []).length, paused: Boolean(data.botPaused) }
     },
     engine,
     tasks
@@ -4262,7 +4262,7 @@ app.post('/api/v6/report/run', async (_req, res) => {
 app.get('/api/v6/diagnostics', (_req, res) => {
   const forecast = forecastIncidents(data);
   const adaptive = proposeAdaptivePolicy(data);
-  res.json({ forecast, adaptive, queue: { pending: (data.pendingJobs || []).length, paused: Boolean(data.botPaused || !data.enabled) }, providerStatus: activeProviders().map(({ id, configured, model }) => ({ id, configured, model })) });
+  res.json({ forecast, adaptive, queue: { pending: (data.pendingJobs || []).length, paused: Boolean(data.botPaused) }, providerStatus: activeProviders().map(({ id, configured, model }) => ({ id, configured, model })) });
 });
 
 app.post('/api/v6/editorial/optimize', async (req, res) => {
