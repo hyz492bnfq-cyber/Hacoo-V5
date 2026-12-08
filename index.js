@@ -477,6 +477,7 @@ const pendingAlbums = new Map();
 let pollingStartedAt = null;
 let lastTelegramOk = null;
 let errorBurst = 0;
+const channelErrorBursts = new Map();
 let lastHealthCheck = null;
 let healthCheckRunning = false;
 let lastHealthAlertAt = 0;
@@ -1016,33 +1017,25 @@ async function notifyAdmin(text) {
   }
 }
 
-function noteError(error) {
+function noteError(error, profileId = CHANNEL_ID) {
   data.stats.errors++;
-
   data.stats.lastError = {
     time: new Date().toISOString(),
     message: String(error?.message || error).slice(0, 500)
   };
-
+  const id = String(profileId || CHANNEL_ID);
+  const burst = (channelErrorBursts.get(id) || 0) + 1;
+  channelErrorBursts.set(id, burst);
   errorBurst++;
-
   saveData();
-
   console.error('Erreur du bot :', error?.stack || error);
-
-  if (errorBurst === 1) {
-    notifyAdmin(
-      `Erreur : ${String(error?.message || error).slice(0, 350)}`
-    );
-  }
-
-  if (data.pauseOnErrorBurst && errorBurst >= 5) {
-    data.botPaused = true;
-    saveData();
-
-    notifyAdmin(
-      'Le bot est mis en pause après plusieurs erreurs rapprochées. Vérifie le tableau de bord.'
-    );
+  if (burst === 1) notifyAdmin(`Erreur sur le canal ${id} : ${String(error?.message || error).slice(0, 350)}`);
+  const settings = channelProfileSettingsFor(id);
+  if (settings.pauseOnErrorBurst && burst >= 5 && settings.enabled !== false) {
+    const current = resolveChannelProfile(data, id, DEFAULTS);
+    data.channelProfileSettings[id] = { ...current, enabled: false };
+    saveNow();
+    notifyAdmin(`Le traitement automatique du canal ${id} a été désactivé après cinq erreurs rapprochées. Les autres canaux restent actifs. Vérifie les logs puis réactive ce canal dans ses paramètres.`);
   }
 }
 
@@ -1828,6 +1821,7 @@ async function processMessages(ctx, messages, options = {}) {
   data.stats.lastActivity = new Date().toISOString();
   lastTelegramOk = data.stats.lastActivity;
   errorBurst = 0;
+  channelErrorBursts.set(String(first.chat?.id || CHANNEL_ID), 0);
 
   const reason = messages
     .map(message => moderationReason(message, profileSettings))
