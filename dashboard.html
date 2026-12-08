@@ -469,6 +469,45 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
 @media(min-width:1000px){.wl-stat strong{font-size:17px}}
 .wallet.hide .wl-sens{filter:blur(11px);user-select:none;-webkit-user-select:none}
 .wl-sens{transition:filter .35s}
+
+/* CHANNEL SYNC : mise en page mobile sans débordement horizontal */
+#g-channel-sync,
+#g-channel-sync .gbody,
+#g-channel-sync .subsec,
+#g-channel-sync #syncConnections,
+#g-channel-sync #syncQueue,
+#g-channel-sync #syncHistory,
+#g-channel-sync #syncDiagnostics{min-width:0;max-width:100%;width:100%}
+#g-channel-sync .manual-card{min-width:0;max-width:100%;width:100%;overflow-wrap:anywhere}
+#g-channel-sync .manual-card>.row{min-width:0;flex-wrap:wrap;align-items:flex-start}
+#g-channel-sync .manual-card>.row>b{flex:1 1 180px;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+#g-channel-sync .manual-card>.row>.btn{flex:0 0 auto;max-width:100%}
+#g-channel-sync .manual-meta{min-width:0;flex-wrap:wrap;overflow-wrap:anywhere}
+#g-channel-sync .manual-text{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+#g-channel-sync .set{min-width:0;flex-wrap:wrap}
+#g-channel-sync .set>.tx{flex:1 1 100%;min-width:0}
+#g-channel-sync .set>.btn{flex:1 1 110px;min-width:0;max-width:100%}
+#g-channel-sync .btnrow{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));min-width:0}
+#g-channel-sync .btnrow>.btn{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#g-channel-sync select{min-width:0;max-width:100%}
+#g-channel-sync .rulechips,
+#g-channel-sync .grid12,
+#g-channel-sync .row{min-width:0;max-width:100%}
+@media(max-width:700px){
+ #g-channel-sync .gbody{padding-left:12px;padding-right:12px}
+ #g-channel-sync details.subsec{min-width:0}
+ #g-channel-sync details.subsec>summary{white-space:normal;overflow-wrap:anywhere}
+ #g-channel-sync .manual-card{padding:12px}
+ #g-channel-sync .manual-card>.row{gap:8px}
+ #g-channel-sync .manual-card>.row>.btn{width:100%}
+ #g-channel-sync .set{gap:10px}
+ #g-channel-sync .set>.btn{flex:1 1 100%;width:100%}
+ #g-channel-sync .btnrow{grid-template-columns:minmax(0,1fr)}
+ #g-channel-sync .btnrow>.btn{width:100%}
+ #g-channel-sync .small,
+ #g-channel-sync .tiny{overflow-wrap:anywhere}
+}
+
 </style>
 </head>
 <body>
