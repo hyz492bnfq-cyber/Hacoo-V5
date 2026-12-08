@@ -648,8 +648,8 @@ function msgMediaType(message) {
   return msgText(message) ? 'text' : 'other';
 }
 
-function recordHistory(entry) {
-  if (!data.logHistory) return;
+function recordHistory(entry, settings = data) {
+  if (!settings.logHistory) return;
 
   data.deletions.push({
     time: new Date().toISOString(),
@@ -1725,7 +1725,7 @@ function restoreOwnMessageIds() {
   for (const id of data.ownMessageIds || []) rememberId(ownMessageIds, id);
 }
 
-async function deleteMessageGroup(ctx, messages, reason) {
+async function deleteMessageGroup(ctx, messages, reason, settings = data) {
   const preview = msgText(messages[0]).slice(0, 300);
 
 
@@ -1760,8 +1760,9 @@ async function deleteMessageGroup(ctx, messages, reason) {
       messageId: messages[0].message_id,
       text: preview,
       groupCount: messages.length,
+      chatId: String(messages[0]?.chat?.id || CHANNEL_ID),
       originals: messages.map(makeCaptionPayload)
-    });
+    }, settings);
   }
 
   if (failed) {
@@ -1771,8 +1772,9 @@ async function deleteMessageGroup(ctx, messages, reason) {
       messageId: messages[0].message_id,
       text: preview,
       groupCount: messages.length,
+      chatId: String(messages[0]?.chat?.id || CHANNEL_ID),
       error: lastError
-    });
+    }, settings);
 
     data.stats.errors++;
     data.stats.lastError = {
@@ -1843,7 +1845,7 @@ async function processMessages(ctx, messages, options = {}) {
 
   if (reason) {
     data.stats.moderation += messages.length;
-    await deleteMessageGroup(ctx, messages, reason);
+    await deleteMessageGroup(ctx, messages, reason, settings);
     saveData();
     return;
   }
@@ -1879,7 +1881,7 @@ async function processMessages(ctx, messages, options = {}) {
         data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
         const exactAlbumMatch = data.albumSeen.find(item => String(item.chatId || CHANNEL_ID) === String(first.chat?.id) && item.signature === signature);
         if (exactAlbumMatch) {
-          const status = await deleteMessageGroup(ctx, messages, 'Doublon exact : album et fichiers identiques');
+          const status = await deleteMessageGroup(ctx, messages, 'Doublon exact : album et fichiers identiques', settings);
           addDuplicate({
             reason: 'Doublon exact : album et fichiers identiques',
             type: 'Album exact',
@@ -1967,7 +1969,7 @@ async function processMessages(ctx, messages, options = {}) {
 
     if (match) {
       const matchType = 'Gemini (analyse de l’historique)';
-      const status = await deleteMessageGroup(ctx, messages, `Doublon ${matchType}`);
+      const status = await deleteMessageGroup(ctx, messages, `Doublon ${matchType}`, settings);
       addDuplicate({
         reason: `Doublon ${matchType}`,
         type: matchType,
