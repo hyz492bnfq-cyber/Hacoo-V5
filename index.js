@@ -857,10 +857,10 @@ function transformPublicationText(text, maxLength = 4096, entities = [], setting
 }
 
 function channelFormatSettingsFor(profileId) {
-  return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS) };
+  return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS, CHANNEL_ID) };
 }
 function channelProfileSettingsFor(profileId) {
-  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS, CHANNEL_ID), ...resolveChannelFormat(data, profileId, DEFAULTS) };
+  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS, CHANNEL_ID), ...resolveChannelFormat(data, profileId, DEFAULTS, CHANNEL_ID) };
 }
 function saveChannelProfileSettings(profileId, patch) {
   const id = String(profileId || '').trim();
