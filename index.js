@@ -1713,8 +1713,16 @@ function isRetryableJobError(error) {
   return true;
 }
 
+function processedMessageKey(message) {
+  return `${String(message?.chat?.id || CHANNEL_ID)}:${Number(message?.message_id)}`;
+}
+function isMessageProcessed(message) {
+  const key = processedMessageKey(message);
+  return (data.processedMessageIds || []).includes(key) ||
+    (String(message?.chat?.id || CHANNEL_ID) === CHANNEL_ID && (data.processedMessageIds || []).includes(message?.message_id));
+}
 function markJobCompleted(job) {
-  const ids = (job.messages || []).map(m => m.message_id).filter(Number.isFinite);
+  const ids = (job.messages || []).map(processedMessageKey).filter(Boolean);
   data.processedMessageIds = [...new Set([...(data.processedMessageIds || []), ...ids])].slice(-10000);
   job.status = 'completed';
   job.stage = 'completed';
@@ -2512,7 +2520,7 @@ let processingQueue = Promise.resolve();
 const activeJobIds = new Set();
 function enqueueProcessMessages(ctx, messages, existingJobId = null) {
   if (!messages?.length) return Promise.resolve();
-  const alreadyDone = messages.every(message => (data.processedMessageIds || []).includes(message.message_id));
+  const alreadyDone = messages.every(isMessageProcessed);
   if (alreadyDone) {
     if (existingJobId) {
       data.pendingJobs = data.pendingJobs.filter(item => item.id !== existingJobId);
@@ -2578,7 +2586,7 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
 }
 
 function resumeDeferredJobs() {
-  if (!data.enabled || data.botPaused || shuttingDown) return;
+  if (data.botPaused || shuttingDown) return;
   for (const job of [...(data.pendingJobs || [])]) {
     if (!Array.isArray(job.messages) || !job.messages.length) continue;
     if (job.status === 'failed' || job.stage === 'manual_review') continue;
@@ -3415,7 +3423,7 @@ function queueChannelPost(ctx) {
   const channelSettings = channelProfileSettingsFor(message.chat.id);
   if (!channelSettings.enabled) return;
   if (ownMessageIds.has(message.message_id) || (data.ownMessageIds || []).includes(message.message_id)) return;
-  if ((data.processedMessageIds || []).includes(message.message_id)) return;
+  if (isMessageProcessed(message)) return;
 
   const telegramGroupId = message.media_group_id;
   if (!telegramGroupId) {
