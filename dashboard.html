@@ -1613,8 +1613,7 @@ function renderAll(){renderTop();renderHero();renderAlerts();renderKpis();render
 
 /* ============ Actions conservées (bot) ============ */
 async function saveSettings(patch,okMsg){
- const payload={...patch};
- if(Object.keys(payload).some(key=>key!=='botPaused'))payload.profileChannelId=channelSyncProfileId;
+ const payload={...patch,profileChannelId:channelSyncProfileId};
  await post('/api/settings',payload);
  if(okMsg)toast(okMsg,'ok');
  await loadCore();
