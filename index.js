@@ -1574,7 +1574,7 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null, setting
   const now = Date.now();
   const cutoff = now - Number(settings.windowMinutes) * 60000;
   const targetChatId = String(chatId || CHANNEL_ID);
-  data.textSeen = data.textSeen.filter(item => item.time >= cutoff && String(item.chatId || CHANNEL_ID) === targetChatId);
+  data.textSeen = data.textSeen.filter(item => item.time >= cutoff);
 
   const key = norm(text, settings.compareLinks);
   if (!key) return null;
@@ -1583,6 +1583,7 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null, setting
   let bestScore = -1;
 
   for (const item of data.textSeen) {
+    if (String(item.chatId || CHANNEL_ID) !== targetChatId) continue;
     if (messageId && item.messageId === messageId) continue;
     if (groupId && item.groupId === groupId) continue;
     if (hasConflictingProductCategories(text, item.original || item.key)) continue;
@@ -1629,10 +1630,11 @@ async function findImageDuplicate(ctx, message, settings = data) {
 
   const cutoff = Date.now() - Number(settings.windowMinutes) * 60000;
   const chatId = String(message.chat?.id || CHANNEL_ID);
-  data.imageHashes = data.imageHashes.filter(item => item.time >= cutoff && String(item.chatId || CHANNEL_ID) === chatId);
+  data.imageHashes = data.imageHashes.filter(item => item.time >= cutoff);
 
   const currentText = msgText(message);
   const match = data.imageHashes.find(item =>
+    String(item.chatId || CHANNEL_ID) === chatId &&
     !hasConflictingProductCategories(currentText, item.originalText || '') &&
     !hasConflictingProductColors(currentText, item.originalText || '') &&
     hashDistance(hash, item.hash) <= 18
@@ -1875,11 +1877,12 @@ async function processMessages(ctx, messages, options = {}) {
         const signature = signatures.join(':');
         const cutoff = Date.now() - Number(profileSettings.windowMinutes) * 60000;
         const chatId = String(first.chat?.id || CHANNEL_ID);
-        data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff && String(item.chatId || CHANNEL_ID) === chatId);
-        const exactAlbumMatch = data.albumSeen.find(item => item.signature === signature);
+        data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
+        const exactAlbumMatch = data.albumSeen.find(item => String(item.chatId || CHANNEL_ID) === chatId && item.signature === signature);
         if (exactAlbumMatch) {
           const status = await deleteMessageGroup(ctx, messages, 'Doublon exact : album et fichiers identiques');
           addDuplicate({
+            chatId: String(first.chat?.id || CHANNEL_ID),
             reason: 'Doublon exact : album et fichiers identiques',
             type: 'Album exact',
             action: status,
@@ -1941,6 +1944,7 @@ async function processMessages(ctx, messages, options = {}) {
         reason: 'Ressemblance textuelle déterministe : vérification non destructive requise'
       };
       if (profileSettings.logHistory) addDuplicate({
+            chatId: String(first.chat?.id || CHANNEL_ID),
         reason: 'Candidat de doublon à vérifier', type: 'Candidat texte', action: 'review',
         originalText: String(textCandidate.original || '').slice(0, 500),
         duplicateText: text.slice(0, 500), originalMessageId: textCandidate.messageId || null,
@@ -1953,6 +1957,7 @@ async function processMessages(ctx, messages, options = {}) {
       const visual = visualEvidenceForDuplicate(messages, match);
       if (!visual.strong) {
         if (profileSettings.logHistory) addDuplicate({
+            chatId: String(first.chat?.id || CHANNEL_ID),
           reason: 'Candidat de doublon conservé : les photos ne prouvent pas le même article/couleur',
           type: 'Candidat texte ou IA', action: 'review',
           originalText: match.text || '', duplicateText: text.slice(0, 500),
@@ -1968,6 +1973,7 @@ async function processMessages(ctx, messages, options = {}) {
       const matchType = 'Gemini (analyse de l’historique)';
       const status = await deleteMessageGroup(ctx, messages, `Doublon ${matchType}`);
       addDuplicate({
+            chatId: String(first.chat?.id || CHANNEL_ID),
         reason: `Doublon ${matchType}`,
         type: matchType,
         action: status,
