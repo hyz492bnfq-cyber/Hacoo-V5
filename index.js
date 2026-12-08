@@ -19,6 +19,7 @@ const publicationVault = require('./lib/publication-vault');
 const { inspectPublication } = require('./lib/prepublication');
 const { normalizeReplacements, applyTextReplacements } = require('./lib/text-replacements');
 const { CHANNEL_FORMAT_KEYS, resolveChannelFormat, migrateChannelFormats, validateChannelFormatPatch } = require('./lib/channel-format-settings');
+const { CHANNEL_PROFILE_SETTING_KEYS, resolveChannelProfileSettings, migrateChannelProfileSettings, validateChannelProfileSettingsPatch } = require('./lib/channel-profile-settings');
 const { cleanPresentationLine, removeRepeatedPublicationLines, hasAffiliateDisclosure, hasPublicationLink, hasSubstantivePublicationText, removeAffiliateDisclosureLines } = require('./lib/presentation-cleaner');
 const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line');
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
@@ -166,6 +167,8 @@ const DEFAULTS = {
   formatFooterItalic: true,
   channelFormatSettings: {},
   channelFormatSettingsVersion: 0,
+  channelProfileSettings: {},
+  channelProfileSettingsVersion: 0,
 
   bannedWords: [],
   blockedPhrases: [],
@@ -271,6 +274,8 @@ function normalizeData(saved) {
 
   if (!out.channelFormatSettings || typeof out.channelFormatSettings !== 'object' || Array.isArray(out.channelFormatSettings)) out.channelFormatSettings = {};
   out.channelFormatSettingsVersion = Number.isInteger(Number(out.channelFormatSettingsVersion)) ? Number(out.channelFormatSettingsVersion) : 0;
+  if (!out.channelProfileSettings || typeof out.channelProfileSettings !== 'object' || Array.isArray(out.channelProfileSettings)) out.channelProfileSettings = {};
+  out.channelProfileSettingsVersion = Number.isInteger(Number(out.channelProfileSettingsVersion)) ? Number(out.channelProfileSettingsVersion) : 0;
 
   // Migration non destructive de l'ancien emplacement singleton.
   if (!out.pendingPhotoGroups.length && saved.pendingPhotoGroup?.anchor) {
@@ -401,27 +406,22 @@ function saveNow() {
 }
 
 function trimHistory() {
-  const cutoff =
-    Date.now() - Number(data.retentionDays || 30) * 86400000;
-
+  const now = Date.now();
   for (const key of ['deletions', 'duplicateHistory', 'history']) {
-    data[key] = (data[key] || [])
-      .filter(item => {
-        const timestamp = Date.parse(
-          item.time || item.createdAt || 0
-        );
-
-        return timestamp >= cutoff;
-      })
-      .slice(-MAX_HISTORY);
+    data[key] = (data[key] || []).filter(item => {
+      const timestamp = Date.parse(item.time || item.createdAt || 0);
+      const channelId = String(item.chatId || CHANNEL_ID);
+      const retentionDays = Number(channelProfileSettingsFor(channelId).retentionDays || 30);
+      return timestamp >= now - retentionDays * 86400000;
+    }).slice(-MAX_HISTORY);
   }
-
-  data.aiEvents = (data.aiEvents || []).filter(item => Date.parse(item.time || item.createdAt || 0) >= cutoff).slice(-MAX_HISTORY);
-
+  data.aiEvents = (data.aiEvents || []).filter(item => Date.parse(item.time || item.createdAt || 0) >= now - 30 * 86400000).slice(-MAX_HISTORY);
   for (const key of ['textSeen', 'imageHashes', 'albumSeen']) {
-    data[key] = (data[key] || [])
-      .filter(item => Number(item.time) >= cutoff)
-      .slice(-MAX_HISTORY);
+    data[key] = (data[key] || []).filter(item => {
+      const channelId = String(item.chatId || CHANNEL_ID);
+      const retentionDays = Number(channelProfileSettingsFor(channelId).retentionDays || 30);
+      return Number(item.time) >= now - retentionDays * 86400000;
+    }).slice(-MAX_HISTORY);
   }
 }
 
@@ -473,6 +473,7 @@ const pendingAlbums = new Map();
 let pollingStartedAt = null;
 let lastTelegramOk = null;
 let errorBurst = 0;
+const channelErrorBursts = new Map();
 let lastHealthCheck = null;
 let healthCheckRunning = false;
 let lastHealthAlertAt = 0;
@@ -648,8 +649,9 @@ function msgMediaType(message) {
   return msgText(message) ? 'text' : 'other';
 }
 
-function recordHistory(entry) {
-  if (!data.logHistory) return;
+function recordHistory(entry, settings = null) {
+  const resolvedSettings = settings || channelProfileSettingsFor(entry?.chatId || CHANNEL_ID);
+  if (!resolvedSettings.logHistory) return;
 
   data.deletions.push({
     time: new Date().toISOString(),
@@ -663,16 +665,17 @@ function recordHistory(entry) {
 }
 
 function addDuplicate(entry) {
-  data.duplicateHistory.push({
-    time: new Date().toISOString(),
-    ...entry
-  });
-
-  data.duplicateHistory =
-    data.duplicateHistory.slice(-MAX_HISTORY);
-
+  const channelId = String(entry?.chatId || CHANNEL_ID);
+  const settings = channelProfileSettingsFor(channelId);
+  if (settings.logHistory) {
+    data.duplicateHistory.push({
+      time: new Date().toISOString(),
+      ...entry,
+      chatId: channelId
+    });
+    data.duplicateHistory = data.duplicateHistory.slice(-MAX_HISTORY);
+  }
   data.stats.duplicates++;
-
   saveData();
 }
 
@@ -854,7 +857,22 @@ function transformPublicationText(text, maxLength = 4096, entities = [], setting
 }
 
 function channelFormatSettingsFor(profileId) {
-  return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS) };
+  return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS, CHANNEL_ID) };
+}
+function channelProfileSettingsFor(profileId) {
+  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS, CHANNEL_ID), ...resolveChannelFormat(data, profileId, DEFAULTS, CHANNEL_ID) };
+}
+function saveChannelProfileSettings(profileId, patch) {
+  const id = String(profileId || '').trim();
+  if (!id || id === 'all') throw new Error('Sélectionne un canal précis avant d’enregistrer ses paramètres.');
+  const profiles = channelSyncProfiles();
+  if (!profiles.some(profile => String(profile.id) === id)) throw new Error('Le canal sélectionné est introuvable. Actualise la liste des canaux.');
+  const safePatch = validateChannelProfileSettingsPatch(patch, DEFAULTS);
+  if (Number(data.channelProfileSettingsVersion || 0) < 1) migrateChannelProfileSettings(data, profiles.map(profile => profile.id), profiles.some(profile => String(profile.id) === CHANNEL_ID) ? CHANNEL_ID : id, DEFAULTS);
+  const current = resolveChannelProfileSettings(data, id, DEFAULTS);
+  data.channelProfileSettings[id] = { ...current, ...safePatch };
+  saveNow();
+  return data.channelProfileSettings[id];
 }
 function saveChannelFormatSettings(profileId, patch) {
   const id = String(profileId || '').trim();
@@ -862,7 +880,7 @@ function saveChannelFormatSettings(profileId, patch) {
   const profiles = channelSyncProfiles();
   if (!profiles.some(profile => String(profile.id) === id)) throw new Error('Le canal sélectionné est introuvable. Actualise la liste des canaux.');
   const safePatch = validateChannelFormatPatch(patch);
-  if (Number(data.channelFormatSettingsVersion || 0) < 1) migrateChannelFormats(data, profiles.map(profile => profile.id), id, DEFAULTS);
+  if (Number(data.channelFormatSettingsVersion || 0) < 1) migrateChannelFormats(data, profiles.map(profile => profile.id), profiles.some(profile => String(profile.id) === CHANNEL_ID) ? CHANNEL_ID : id, DEFAULTS);
   const current = data.channelFormatSettings[id] && typeof data.channelFormatSettings[id] === 'object'
     ? data.channelFormatSettings[id]
     : resolveChannelFormat({ ...data, channelFormatSettingsVersion: 1 }, id, DEFAULTS);
@@ -871,7 +889,7 @@ function saveChannelFormatSettings(profileId, patch) {
   return data.channelFormatSettings[id];
 }
 function channelSyncRuleSettings(connection) {
-  const base = channelFormatSettingsFor(connection?.destinationChatId);
+  const base = channelProfileSettingsFor(connection?.destinationChatId);
   return buildChannelSyncRuleSettings({ ...data, ...base }, DEFAULTS, connection);
 }
 function channelSyncShouldForward(messages, connection) {
@@ -1009,33 +1027,27 @@ async function notifyAdmin(text) {
   }
 }
 
-function noteError(error) {
+function noteError(error, channelId = CHANNEL_ID) {
   data.stats.errors++;
-
   data.stats.lastError = {
     time: new Date().toISOString(),
     message: String(error?.message || error).slice(0, 500)
   };
-
+  const profileId = String(channelId || CHANNEL_ID);
+  const burst = (channelErrorBursts.get(profileId) || 0) + 1;
+  channelErrorBursts.set(profileId, burst);
   errorBurst++;
-
   saveData();
-
   console.error('Erreur du bot :', error?.stack || error);
-
-  if (errorBurst === 1) {
-    notifyAdmin(
-      `Erreur : ${String(error?.message || error).slice(0, 350)}`
-    );
+  if (burst === 1) {
+    notifyAdmin(`Erreur sur le canal ${profileId} : ${String(error?.message || error).slice(0, 300)}`);
   }
-
-  if (data.pauseOnErrorBurst && errorBurst >= 5) {
-    data.botPaused = true;
-    saveData();
-
-    notifyAdmin(
-      'Le bot est mis en pause après plusieurs erreurs rapprochées. Vérifie le tableau de bord.'
-    );
+  const settings = channelProfileSettingsFor(profileId);
+  if (settings.pauseOnErrorBurst && burst >= 5) {
+    try { saveChannelProfileSettings(profileId, { enabled: false }); }
+    catch (saveError) { console.error('Pause automatique du canal impossible :', saveError?.message || saveError); }
+    channelErrorBursts.set(profileId, 0);
+    notifyAdmin(`Le canal ${profileId} a été mis en pause après plusieurs erreurs rapprochées. Les autres canaux restent indépendants.`);
   }
 }
 
@@ -1107,13 +1119,17 @@ async function imageHash(ctx, message) {
 }
 
 function visualEvidenceForDuplicate(messages, candidate) {
+  const channelId = String(messages?.[0]?.chat?.id || CHANNEL_ID);
   const currentIds = new Set((messages || []).map(message => message.message_id));
-  const current = (data.imageHashes || []).filter(item => currentIds.has(item.messageId));
-  // Sans photo dans la publication actuelle, le contrôle visuel ne s'applique pas.
+  const current = (data.imageHashes || []).filter(item =>
+    String(item.chatId || CHANNEL_ID) === channelId && currentIds.has(item.messageId)
+  );
   if (!current.length) return { strong: true, reason: 'Publication sans photo' };
   const previous = (data.imageHashes || []).filter(item =>
-    (candidate?.messageId != null && item.messageId === candidate.messageId) ||
-    (candidate?.photoFileId && item.fileId === candidate.photoFileId)
+    String(item.chatId || CHANNEL_ID) === channelId && (
+      (candidate?.messageId != null && item.messageId === candidate.messageId) ||
+      (candidate?.photoFileId && item.fileId === candidate.photoFileId)
+    )
   );
   return strongVisualDuplicateEvidence(current, previous);
 }
@@ -1386,17 +1402,18 @@ async function geminiDuplicateDecision(ctx, currentText, previousEntry, currentM
   }
 }
 
-async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, groupId) {
+async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, groupId, settings = data, channelId = CHANNEL_ID) {
   if (!GEMINI_API_KEY) {
     return { match: null, reason: 'Gemini non configuré : aucune détection IA effectuée' };
   }
 
   const now = Date.now();
-  const cutoff = now - Number(data.windowMinutes) * 60000;
+  const cutoff = now - Number(settings.windowMinutes) * 60000;
   const currentIds = new Set((currentMessages || []).map(message => message.message_id));
   const byId = new Map();
 
   function addCandidate(raw, source) {
+    if (String(raw.chatId || CHANNEL_ID) !== String(channelId)) return;
     const messageId = raw.messageId ?? raw.message_id ?? null;
     if (messageId !== null && currentIds.has(messageId)) return;
     if (groupId && raw.groupId && raw.groupId === groupId) return;
@@ -1437,7 +1454,7 @@ async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, g
   // Utiliser les hashes visuels des photos actuelles pour faire remonter les
   // candidats qui ressemblent à l'image, même si leur texte est différent.
   const currentHashes = (data.imageHashes || [])
-    .filter(item => currentIds.has(item.messageId) && item.hash)
+    .filter(item => String(item.chatId || CHANNEL_ID) === String(channelId) && currentIds.has(item.messageId) && item.hash)
     .map(item => ({ hash: item.hash, colorSignature: item.colorSignature || null }));
   function candidateScore(item) {
     const textScore = similarity(norm(currentText), norm(item.text));
@@ -1550,21 +1567,22 @@ async function geminiFindDuplicateInHistory(ctx, currentText, currentMessages, g
   }
 }
 
-function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
+function findTextDuplicate(text, groupId, messageId, photoFileId = null, settings = data, channelId = CHANNEL_ID) {
   if (!text.trim()) return null;
 
   const now = Date.now();
-  const cutoff = now - Number(data.windowMinutes) * 60000;
+  const cutoff = now - Number(settings.windowMinutes) * 60000;
 
   data.textSeen = data.textSeen.filter(item => item.time >= cutoff);
 
-  const key = norm(text, data.compareLinks);
+  const key = norm(text, settings.compareLinks);
   if (!key) return null;
 
   let match = null;
   let bestScore = -1;
 
   for (const item of data.textSeen) {
+    if (String(item.chatId || CHANNEL_ID) !== String(channelId)) continue;
     if (messageId && item.messageId === messageId) continue;
     if (groupId && item.groupId === groupId) continue;
     if (hasConflictingProductCategories(text, item.original || item.key)) continue;
@@ -1572,8 +1590,8 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
 
     const score = key === item.key ? 1 : similarity(key, item.key);
     const eligible = (
-      data.duplicateMode === 'exact' || !data.detectSimilarText
-    ) ? key === item.key : score >= Number(data.similarityThreshold);
+      settings.duplicateMode === 'exact' || !settings.detectSimilarText
+    ) ? key === item.key : score >= Number(settings.similarityThreshold);
 
     if (eligible && score > bestScore) {
       match = item;
@@ -1586,6 +1604,7 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
     key,
     time: now,
     groupId: groupId || null,
+    chatId: String(channelId),
     messageId: messageId || null,
     original: text.slice(0, 1200),
     photoFileId: photoFileId || null
@@ -1595,10 +1614,10 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null) {
   return match;
 }
 
-async function findImageDuplicate(ctx, message) {
+async function findImageDuplicate(ctx, message, settings = data, channelId = message?.chat?.id || CHANNEL_ID) {
   if (
-    !data.duplicateImages ||
-    !data.detectModifiedImages ||
+    !settings.duplicateImages ||
+    !settings.detectModifiedImages ||
     !message.photo?.length
   ) {
     return null;
@@ -1608,11 +1627,12 @@ async function findImageDuplicate(ctx, message) {
   if (!fingerprint?.hash) return null;
   const { hash, colorSignature } = fingerprint;
 
-  const cutoff = Date.now() - Number(data.windowMinutes) * 60000;
+  const cutoff = Date.now() - Number(settings.windowMinutes) * 60000;
   data.imageHashes = data.imageHashes.filter(item => item.time >= cutoff);
 
   const currentText = msgText(message);
   const match = data.imageHashes.find(item =>
+    String(item.chatId || CHANNEL_ID) === String(channelId) &&
     !hasConflictingProductCategories(currentText, item.originalText || '') &&
     !hasConflictingProductColors(currentText, item.originalText || '') &&
     hashDistance(hash, item.hash) <= 18
@@ -1623,6 +1643,7 @@ async function findImageDuplicate(ctx, message) {
     hash,
     colorSignature: colorSignature || null,
     time: Date.now(),
+    chatId: String(channelId),
     originalText: currentText.slice(0, 1200),
     messageId: message.message_id,
     fileId: message.photo.at(-1)?.file_id || null,
@@ -1658,7 +1679,8 @@ function rememberOwnMessageId(id) {
 }
 
 function jobKey(messages) {
-  return `${CHANNEL_ID}:${messages.map(m => m.message_id).sort((a, b) => a - b).join(',')}`;
+  const channelId = String(messages?.[0]?.chat?.id || CHANNEL_ID);
+  return `${channelId}:${messages.map(m => m.message_id).sort((a, b) => a - b).join(',')}`;
 }
 
 function persistJob(messages, existingId = null) {
@@ -1686,8 +1708,16 @@ function isRetryableJobError(error) {
   return true;
 }
 
+function processedMessageKey(message) {
+  return `${String(message?.chat?.id || CHANNEL_ID)}:${Number(message?.message_id)}`;
+}
+function isMessageProcessed(message) {
+  const key = processedMessageKey(message);
+  return (data.processedMessageIds || []).includes(key) ||
+    (String(message?.chat?.id || CHANNEL_ID) === CHANNEL_ID && (data.processedMessageIds || []).includes(message?.message_id));
+}
 function markJobCompleted(job) {
-  const ids = (job.messages || []).map(m => m.message_id).filter(Number.isFinite);
+  const ids = (job.messages || []).map(processedMessageKey).filter(Boolean);
   data.processedMessageIds = [...new Set([...(data.processedMessageIds || []), ...ids])].slice(-10000);
   job.status = 'completed';
   job.stage = 'completed';
@@ -1700,7 +1730,7 @@ function restoreOwnMessageIds() {
   for (const id of data.ownMessageIds || []) rememberId(ownMessageIds, id);
 }
 
-async function deleteMessageGroup(ctx, messages, reason) {
+async function deleteMessageGroup(ctx, messages, reason, settings = data) {
   const preview = msgText(messages[0]).slice(0, 300);
 
 
@@ -1735,8 +1765,9 @@ async function deleteMessageGroup(ctx, messages, reason) {
       messageId: messages[0].message_id,
       text: preview,
       groupCount: messages.length,
+      chatId: String(messages[0]?.chat?.id || CHANNEL_ID),
       originals: messages.map(makeCaptionPayload)
-    });
+    }, settings);
   }
 
   if (failed) {
@@ -1746,8 +1777,9 @@ async function deleteMessageGroup(ctx, messages, reason) {
       messageId: messages[0].message_id,
       text: preview,
       groupCount: messages.length,
+      chatId: String(messages[0]?.chat?.id || CHANNEL_ID),
       error: lastError
-    });
+    }, settings);
 
     data.stats.errors++;
     data.stats.lastError = {
@@ -1794,12 +1826,13 @@ async function processMessages(ctx, messages, options = {}) {
   }
 
   const first = messages[0];
+  const settings = channelProfileSettingsFor(first.chat?.id);
   // Les albums natifs peuvent eux aussi porter leur légende sur un média
   // autre que le premier. Les messages indépendants ont déjà été séparés plus haut.
   const captionSource = messages.find(message => msgText(message).trim()) || first;
   const groupId = first.media_group_id || null;
 
-  if (!data.enabled || data.botPaused) {
+  if (!settings.enabled || data.botPaused) {
     // Important: a paused task is deferred, never marked completed by the queue worker.
     // Counters are not incremented until the task is actually processed, avoiding double counts on resume.
     saveData();
@@ -1810,19 +1843,20 @@ async function processMessages(ctx, messages, options = {}) {
   data.stats.lastActivity = new Date().toISOString();
   lastTelegramOk = data.stats.lastActivity;
   errorBurst = 0;
+  channelErrorBursts.set(String(first.chat?.id || CHANNEL_ID), 0);
 
   const reason = messages
-    .map(message => moderationReason(message))
+    .map(message => moderationReason(message, settings))
     .find(Boolean);
 
   if (reason) {
     data.stats.moderation += messages.length;
-    await deleteMessageGroup(ctx, messages, reason);
+    await deleteMessageGroup(ctx, messages, reason, settings);
     saveData();
     return;
   }
 
-  if (data.duplicates) {
+  if (settings.duplicates) {
     const text = msgText(captionSource);
     const currentPhotoFileId = messages
       .find(message => message.photo?.length)
@@ -1833,27 +1867,27 @@ async function processMessages(ctx, messages, options = {}) {
     // ou visuelle n'avait été détectée par les règles déterministes.
     let textCandidate = null;
     if (text.trim()) {
-      textCandidate = findTextDuplicate(text, groupId, first.message_id, currentPhotoFileId);
+      textCandidate = findTextDuplicate(text, groupId, first.message_id, currentPhotoFileId, settings, first.chat?.id);
     }
 
-    if (data.duplicateImages) {
+    if (settings.duplicateImages) {
       for (const message of messages) {
-        if (message.photo?.length) await findImageDuplicate(ctx, message);
+        if (message.photo?.length) await findImageDuplicate(ctx, message, settings, first.chat?.id);
       }
     }
 
-    if (groupId && data.duplicateAlbums) {
+    if (groupId && settings.duplicateAlbums) {
       const signatures = messages
         .map(message => message.photo?.at(-1)?.file_unique_id || message.video?.file_unique_id || '')
         .filter(Boolean)
         .sort();
       if (signatures.length) {
         const signature = signatures.join(':');
-        const cutoff = Date.now() - Number(data.windowMinutes) * 60000;
+        const cutoff = Date.now() - Number(settings.windowMinutes) * 60000;
         data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
-        const exactAlbumMatch = data.albumSeen.find(item => item.signature === signature);
+        const exactAlbumMatch = data.albumSeen.find(item => String(item.chatId || CHANNEL_ID) === String(first.chat?.id) && item.signature === signature);
         if (exactAlbumMatch) {
-          const status = await deleteMessageGroup(ctx, messages, 'Doublon exact : album et fichiers identiques');
+          const status = await deleteMessageGroup(ctx, messages, 'Doublon exact : album et fichiers identiques', settings);
           addDuplicate({
             reason: 'Doublon exact : album et fichiers identiques',
             type: 'Album exact',
@@ -1863,6 +1897,7 @@ async function processMessages(ctx, messages, options = {}) {
             originalTime: exactAlbumMatch.time ? new Date(exactAlbumMatch.time).toISOString() : null,
             originalMessageId: exactAlbumMatch.messageId || null,
             messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
             groupId,
             confidence: 1,
             aiReason: 'Identifiants de fichiers Telegram strictement identiques'
@@ -1877,8 +1912,10 @@ async function processMessages(ctx, messages, options = {}) {
         data.albumSeen.push({
           signature,
           time: Date.now(),
+          chatId: String(first.chat?.id || CHANNEL_ID),
           text: text.slice(0, 1200),
           messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
           groupId,
           photoFileIds: currentPhotoFileIds
         });
@@ -1886,7 +1923,7 @@ async function processMessages(ctx, messages, options = {}) {
       }
     }
 
-    const result = await geminiFindDuplicateInHistory(ctx, text, messages, groupId);
+    const result = await geminiFindDuplicateInHistory(ctx, text, messages, groupId, settings, first.chat?.id);
     let match = result.match;
     // If the broad history pass found no match, use the deterministic text candidate as
     // a narrowly-scoped second opinion. Similarity alone never triggers deletion.
@@ -1914,11 +1951,12 @@ async function processMessages(ctx, messages, options = {}) {
         text: String(textCandidate.original || '').slice(0, 500),
         reason: 'Ressemblance textuelle déterministe : vérification non destructive requise'
       };
-      if (data.logHistory) addDuplicate({
+      if (settings.logHistory) addDuplicate({
         reason: 'Candidat de doublon à vérifier', type: 'Candidat texte', action: 'review',
         originalText: String(textCandidate.original || '').slice(0, 500),
         duplicateText: text.slice(0, 500), originalMessageId: textCandidate.messageId || null,
-        messageId: first.message_id, groupId, confidence: Number(data.similarityThreshold),
+        messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID), groupId, confidence: Number(settings.similarityThreshold),
         aiReason: result.reviewCandidate.reason
       });
     }
@@ -1926,11 +1964,12 @@ async function processMessages(ctx, messages, options = {}) {
     if (match) {
       const visual = visualEvidenceForDuplicate(messages, match);
       if (!visual.strong) {
-        if (data.logHistory) addDuplicate({
+        if (settings.logHistory) addDuplicate({
           reason: 'Candidat de doublon conservé : les photos ne prouvent pas le même article/couleur',
           type: 'Candidat texte ou IA', action: 'review',
           originalText: match.text || '', duplicateText: text.slice(0, 500),
           originalMessageId: match.messageId || null, messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
           groupId, confidence: result.confidence || 0, aiReason: visual.reason
         });
         console.log(`Publication conservée : ${visual.reason}`);
@@ -1940,7 +1979,7 @@ async function processMessages(ctx, messages, options = {}) {
 
     if (match) {
       const matchType = 'Gemini (analyse de l’historique)';
-      const status = await deleteMessageGroup(ctx, messages, `Doublon ${matchType}`);
+      const status = await deleteMessageGroup(ctx, messages, `Doublon ${matchType}`, settings);
       addDuplicate({
         reason: `Doublon ${matchType}`,
         type: matchType,
@@ -1950,6 +1989,7 @@ async function processMessages(ctx, messages, options = {}) {
         originalTime: match.time ? new Date(match.time).toISOString() : null,
         originalMessageId: match.messageId || null,
         messageId: first.message_id,
+            chatId: String(first.chat?.id || CHANNEL_ID),
         groupId,
         confidence: result.confidence,
         aiReason: result.reason
@@ -1966,7 +2006,7 @@ async function processMessages(ctx, messages, options = {}) {
   }
 
   // Convertit les liens Hacoo uniquement si l'option est activée dans le tableau de bord.
-  if (data.hacooLinkReplacementEnabled) {
+  if (settings.hacooLinkReplacementEnabled) {
     const promoLinkCache = new Map();
     const promoLinkErrors = [];
     for (const message of messages) {
@@ -1999,21 +2039,21 @@ async function processMessages(ctx, messages, options = {}) {
 
   const sourceSettings = channelFormatSettingsFor(first.chat?.id);
   if (
-    data.cleanHashtags ||
-    data.cleanLinks ||
-    data.cleanMentions ||
-    data.cleanEmptyLines ||
-    data.cleanEmojis ||
+    settings.cleanHashtags ||
+    settings.cleanLinks ||
+    settings.cleanMentions ||
+    settings.cleanEmptyLines ||
+    settings.cleanEmojis ||
     sourceSettings.formatEnabled ||
     sourceSettings.formatFooterEnabled ||
     messages.some(message => msgText(message).includes('=SASHIMI') || /boonbuy\.com/iu.test(msgText(message)) || (message.entities || message.caption_entities || []).some(entity => entity?.type === 'text_link' && (/boonbuy\.com/iu.test(String(entity.url || '')) || String(entity.url || '').includes('=SASHIMI')))) ||
-    (Array.isArray(data.textReplacements) && data.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
+    (Array.isArray(settings.textReplacements) && settings.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
   ) {
     for (const message of messages) {
       const original = msgText(message);
       const originalEntities = message.entities || message.caption_entities || [];
-      const messageSettings = channelFormatSettingsFor(message.chat?.id);
-      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...data, ...messageSettings });
+      const messageSettings = channelProfileSettingsFor(message.chat?.id);
+      const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...settings, ...messageSettings });
       const changedEntities = publicationEntities(changed, originalEntities, messageSettings);
       const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
 
@@ -2232,7 +2272,8 @@ function observeEditedChannelPost(ctx) {
 function observeForPhotoGroup(ctx, message, mode = 'automatic') {
   // En pause/désactivation, laisser la file persistante classique prendre
   // chaque message séparément : elle sait différer puis reprendre sans perte.
-  if (!data.enabled || data.botPaused) {
+  const channelSettings = channelProfileSettingsFor(message.chat?.id);
+  if (!channelSettings.enabled || data.botPaused) {
     if (photoGroup) flushPhotoGroup();
     return false;
   }
@@ -2246,6 +2287,7 @@ function observeForPhotoGroup(ctx, message, mode = 'automatic') {
   }
 
   const now = Date.now();
+  if (photoGroup && String(photoGroup.anchor?.chat?.id || '') !== String(message.chat?.id || '')) flushPhotoGroup();
   const canAppend = shouldAppendPhotoToGroup(
     photoGroup,
     message,
@@ -2474,7 +2516,7 @@ let processingQueue = Promise.resolve();
 const activeJobIds = new Set();
 function enqueueProcessMessages(ctx, messages, existingJobId = null) {
   if (!messages?.length) return Promise.resolve();
-  const alreadyDone = messages.every(message => (data.processedMessageIds || []).includes(message.message_id));
+  const alreadyDone = messages.every(isMessageProcessed);
   if (alreadyDone) {
     if (existingJobId) {
       data.pendingJobs = data.pendingJobs.filter(item => item.id !== existingJobId);
@@ -2513,7 +2555,7 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
         job.attempts = attempt;
         job.lastError = String(error?.message || error).slice(0, 400);
         job.updatedAt = Date.now();
-        noteError(error);
+        noteError(error, job.messages?.[0]?.chat?.id || CHANNEL_ID);
         const retryable = isRetryableJobError(error);
         if (!retryable || attempt === 4) {
           job.status = 'failed';
@@ -2540,7 +2582,7 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
 }
 
 function resumeDeferredJobs() {
-  if (!data.enabled || data.botPaused || shuttingDown) return;
+  if (data.botPaused || shuttingDown) return;
   for (const job of [...(data.pendingJobs || [])]) {
     if (!Array.isArray(job.messages) || !job.messages.length) continue;
     if (job.status === 'failed' || job.stage === 'manual_review') continue;
@@ -2658,7 +2700,7 @@ async function finalizePendingAlbum(groupId, album) {
     try { persistPendingAlbum(album); } catch (saveError) { noteError(saveError); }
     pendingAlbums.set(groupId, album);
     album.timer = setTimeout(() => finalizePendingAlbum(groupId, album), pendingAlbumRetryDelay(album.attempts));
-    noteError(error);
+    noteError(error, album.anchor?.chat?.id || CHANNEL_ID);
     notifyAdmin(`Album conservé en attente après une erreur. Il sera réessayé automatiquement. ID : ${groupId}. ${album.lastError}`).catch(() => {});
   }
 }
@@ -2682,7 +2724,7 @@ function restorePersistentWork() {
       // les updates Telegram déjà en attente peuvent encore arriver.
       startedAt: Date.now(),
       lastMessageAt: Date.now(),
-      mode: record.mode === 'manual' || (!record.mode && data.manualPublicationMode) ? 'manual' : 'automatic',
+      mode: record.mode === 'manual' || (!record.mode && channelProfileSettingsFor(record.anchor?.chat?.id || record.ctx?.chat?.id || CHANNEL_ID).manualPublicationMode) ? 'manual' : 'automatic',
       attempts: Number(record.attempts || 0),
       state: record.state || 'collecting',
       lastError: record.lastError || null,
@@ -2755,7 +2797,8 @@ function recoverManualPublications() {
 }
 async function captureManualPublication(ctx, messages) {
   const ordered = [...messages].sort((a, b) => a.message_id - b.message_id);
-  const id = `${CHANNEL_ID}:${ordered.map(m => m.message_id).join('-')}`;
+  const sourceChatId = String(ordered[0]?.chat?.id || CHANNEL_ID);
+  const id = `${sourceChatId}:${ordered.map(m => m.message_id).join('-')}`;
   if (data.manualPublications.some(item => item.id === id) ||
       data.manualPublicationHistory.some(item => item.id === id)) return;
   const originalText = manualPublicationText(ordered);
@@ -2765,7 +2808,7 @@ async function captureManualPublication(ctx, messages) {
   for (const message of savedMessages) {
     const original = msgText(message);
     const sourceEntities = message.entities || message.caption_entities || [];
-    const messageSettings = channelFormatSettingsFor(message.chat?.id);
+    const messageSettings = channelProfileSettingsFor(message.chat?.id);
     const transformed = transformPublicationText(original, message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice ? 1024 : 4096, sourceEntities, { ...data, ...messageSettings });
     const transformedEntities = publicationEntities(transformed, sourceEntities.filter(entity => entity?.type === 'text_link'), messageSettings);
     const textChanged = transformed !== original;
@@ -2828,7 +2871,7 @@ async function captureManualPublication(ctx, messages) {
 }
 async function interceptManualPublication(ctx, messages) {
   const ordered = [...messages].sort((a, b) => a.message_id - b.message_id);
-  const publicationId = `${CHANNEL_ID}:${ordered.map(message => message.message_id).join('-')}`;
+  const publicationId = `${String(ordered[0]?.chat?.id || CHANNEL_ID)}:${ordered.map(message => message.message_id).join('-')}`;
   if (data.manualPublications.some(item => item.id === publicationId) ||
       data.manualPublicationHistory.some(item => item.id === publicationId)) {
     return { queued: true, alreadyCaptured: true };
@@ -2856,7 +2899,8 @@ async function publishManualPublication(item) {
   const preserveNativeAlbumCaptions = !item.edited &&
     supportsTelegramMediaGroup(item.messages || []) &&
     (item.messages || []).some(message => String(message.caption || '').trim());
-  const publicationSettings = channelFormatSettingsFor(item.sourceChatId || item.messages?.[0]?.chat?.id || CHANNEL_ID);
+  const destinationChatId = String(item.sourceChatId || item.messages?.[0]?.chat?.id || CHANNEL_ID);
+  const publicationSettings = channelProfileSettingsFor(destinationChatId);
   const finalText = preserveNativeAlbumCaptions
     ? String(item.text || '')
     : formatPostText(item.text || '', isMediaPublication ? 1024 : 4096, [], publicationSettings);
@@ -2902,7 +2946,7 @@ async function publishManualPublication(item) {
         return entry;
       });
       for (let offset = 0; offset < media.length; offset += 10) {
-        const result = await bot.api.sendMediaGroup(CHANNEL_ID, media.slice(offset, offset + 10));
+        const result = await bot.api.sendMediaGroup(destinationChatId, media.slice(offset, offset + 10));
         for (const sent of result || []) if (sent?.message_id) {
           sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id);
         }
@@ -2914,14 +2958,14 @@ async function publishManualPublication(item) {
         const caption = index === 0 ? (item.text || '') : (m.caption || '');
         let sent;
         const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || [], publicationSettings) : (m.caption_entities || undefined);
-        if (m.photo) sent = await bot.api.sendPhoto(CHANNEL_ID, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.video) sent = await bot.api.sendVideo(CHANNEL_ID, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.document) sent = await bot.api.sendDocument(CHANNEL_ID, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.animation) sent = await bot.api.sendAnimation(CHANNEL_ID, m.animation.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.audio) sent = await bot.api.sendAudio(CHANNEL_ID, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.voice) sent = await bot.api.sendVoice(CHANNEL_ID, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
-        else if (m.sticker) sent = await bot.api.sendSticker(CHANNEL_ID, m.sticker.file_id);
-        else if (index === 0) sent = await bot.api.sendMessage(CHANNEL_ID, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
+        if (m.photo) sent = await bot.api.sendPhoto(destinationChatId, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.video) sent = await bot.api.sendVideo(destinationChatId, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.document) sent = await bot.api.sendDocument(destinationChatId, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.animation) sent = await bot.api.sendAnimation(destinationChatId, m.animation.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.audio) sent = await bot.api.sendAudio(destinationChatId, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.voice) sent = await bot.api.sendVoice(destinationChatId, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
+        else if (m.sticker) sent = await bot.api.sendSticker(destinationChatId, m.sticker.file_id);
+        else if (index === 0) sent = await bot.api.sendMessage(destinationChatId, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
         if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
       }
     }
@@ -3370,17 +3414,20 @@ function queueChannelPost(ctx) {
   const message = ctx.channelPost;
   if (!message) return;
   rememberChannelSyncChat(message.chat);
-  if (String(message.chat.id) !== CHANNEL_ID) return;
+  const activeChannelIds = parseChannelRegistry().channels.map(channel => String(channel.id));
+  if (!activeChannelIds.includes(String(message.chat.id))) return;
+  const channelSettings = channelProfileSettingsFor(message.chat.id);
+  if (!channelSettings.enabled) return;
   if (ownMessageIds.has(message.message_id) || (data.ownMessageIds || []).includes(message.message_id)) return;
-  if ((data.processedMessageIds || []).includes(message.message_id)) return;
+  if (isMessageProcessed(message)) return;
 
   const telegramGroupId = message.media_group_id;
   if (!telegramGroupId) {
-    const mode = data.manualPublicationMode ? 'manual' : 'automatic';
-    if (observeForPhotoGroup(ctx, message, mode)) return;
+    const mode = channelSettings.manualPublicationMode ? 'manual' : 'automatic';
+    if (channelSettings.groupPhotos && observeForPhotoGroup(ctx, message, mode)) return;
     if (mode === 'manual') {
       interceptManualPublication(ctx, [message]).catch(error => {
-        noteError(error);
+        noteError(error, message.chat?.id || CHANNEL_ID);
         notifyAdmin(`Interception du message ${message.message_id} à vérifier : la publication est conservée dans la file si la première sauvegarde a abouti. Vérifie le canal avant toute nouvelle action. ${String(error?.message || error).slice(0, 250)}`).catch(() => {});
       });
     } else enqueueProcessMessages(ctx, [message]);
@@ -3398,7 +3445,7 @@ function queueChannelPost(ctx) {
       timer: null,
       startedAt: Date.now(),
       lastMessageAt: Date.now(),
-      mode: data.manualPublicationMode ? 'manual' : 'automatic',
+      mode: channelSettings.manualPublicationMode ? 'manual' : 'automatic',
       attempts: 0,
       state: 'collecting'
     });
@@ -4864,6 +4911,23 @@ app.put('/api/hacoo-auto-append', (req, res) => {
   res.json({ ok: true, rules: data.hacooAutoAppendRules });
 });
 
+app.get('/api/channel-settings', (req, res) => {
+  const profileChannelId = String(req.query.profileChannelId || '');
+  const profiles = channelSyncProfiles();
+  if (!profileChannelId || profileChannelId === 'all' || !profiles.some(profile => String(profile.id) === profileChannelId)) {
+    return res.status(400).json({ error: 'Sélectionne un profil de canal valide.' });
+  }
+  const settings = channelProfileSettingsFor(profileChannelId);
+  res.set('Cache-Control', 'no-store');
+  res.json({ profileChannelId, settings: Object.fromEntries(CHANNEL_PROFILE_SETTING_KEYS.map(key => [key, settings[key] ?? DEFAULTS[key]])), profiles });
+});
+app.put('/api/channel-settings', (req, res) => {
+  try {
+    const settings = saveChannelProfileSettings(req.body?.profileChannelId, req.body?.settings);
+    res.json({ ok: true, profileChannelId: String(req.body.profileChannelId), settings });
+  } catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
+});
+
 app.get('/api/channel-format', (req, res) => {
   const profileChannelId = String(req.query.profileChannelId || 'all');
   const profiles = channelSyncProfiles();
@@ -5018,13 +5082,20 @@ app.post('/api/channel-sync/copy-recent', async (req, res) => {
   } catch (error) { res.status(502).json({ error: `Import Resender impossible : ${String(error?.errorMessage || error?.message || error).slice(0, 250)}` }); }
 });
 
-app.get('/api/state', (_req, res) => {
+app.get('/api/state', (req, res) => {
   trimHistory();
+  const profileChannelId = String(req.query.profileChannelId || '');
+  const profiles = channelSyncProfiles();
+  const profileSettings = profileChannelId && profileChannelId !== 'all' && profiles.some(profile => String(profile.id) === profileChannelId)
+    ? channelProfileSettingsFor(profileChannelId)
+    : data;
+  const inSelectedProfile = item => !profileChannelId || profileChannelId === 'all' || String(item.chatId || item.sourceChatId || CHANNEL_ID) === profileChannelId;
 
   res.json({
     daily: dailyStats(),
+    selectedProfileId: profileChannelId || 'all',
     settings: {
-      ...data,
+      ...profileSettings,
       history: undefined,
       deletions: undefined,
       duplicateHistory: undefined,
@@ -5065,12 +5136,13 @@ app.get('/api/state', (_req, res) => {
       geminiModels: geminiModelsInPriorityOrder().map(model => ({ model, ...(data.geminiModelState[model] || {}) })),
       aiEvents: (data.aiEvents || []).slice(-100).reverse(),
       channelId: CHANNEL_ID,
-      manualPublicationMode: Boolean(data.manualPublicationMode),
-      manualPending: (data.manualPublications || []).length,
-      manualPublished: (data.manualPublicationHistory || []).length
+      manualPublicationMode: Boolean(profileSettings.manualPublicationMode),
+      manualPending: (data.manualPublications || []).filter(inSelectedProfile).length,
+      manualPublished: (data.manualPublicationHistory || []).filter(inSelectedProfile).length
     },
 
     history: data.deletions
+      .filter(inSelectedProfile)
       .slice(-200)
       .reverse()
       .map(({ originals, ...rest }) => ({
@@ -5079,174 +5151,88 @@ app.get('/api/state', (_req, res) => {
       })),
 
     duplicates: data.duplicateHistory
+      .filter(inSelectedProfile)
       .slice(-200)
       .reverse(),
 
     rules: {
-      bannedWords: data.bannedWords,
-      blockedPhrases: data.blockedPhrases,
-      blockedDomains: data.blockedDomains,
-      allowedDomains: data.allowedDomains,
-      textReplacements: data.textReplacements
+      bannedWords: profileSettings.bannedWords,
+      blockedPhrases: profileSettings.blockedPhrases,
+      blockedDomains: profileSettings.blockedDomains,
+      allowedDomains: profileSettings.allowedDomains,
+      textReplacements: profileSettings.textReplacements
     }
   });
 });
 
 app.post('/api/settings', (req, res) => {
+  const profileChannelId = String(req.body?.profileChannelId || '');
+  const patch = {};
   const allowedBooleans = [
-    'enabled',
-    'manualPublicationMode',
-    'hacooLinkReplacementEnabled',
-    'hashtags',
-    'dashLines',
-    'blockLinks',
-    'blockMentions',
-    'cleanHashtags',
-    'cleanLinks',
-    'cleanMentions',
-    'cleanEmptyLines',
-    'cleanEmojis',
-    'duplicates',
-    'duplicateImages',
-    'duplicateAlbums',
-    'detectSimilarText',
-    'detectModifiedImages',
-    'compareLinks',
-    'blockForwarded',
-    'allowPhotos',
-    'allowVideos',
-    'allowDocuments',
-    'allowText',
-    'groupPhotos',
-    'logHistory',
+    'enabled', 'manualPublicationMode', 'hacooLinkReplacementEnabled',
+    'hashtags', 'dashLines', 'blockLinks', 'blockMentions', 'cleanHashtags',
+    'cleanLinks', 'cleanMentions', 'cleanEmptyLines', 'cleanEmojis',
+    'duplicates', 'duplicateImages', 'duplicateAlbums', 'detectSimilarText',
+    'detectModifiedImages', 'compareLinks', 'blockForwarded', 'allowPhotos',
+    'allowVideos', 'allowDocuments', 'allowText', 'groupPhotos', 'logHistory',
     'pauseOnErrorBurst'
   ];
+  for (const key of allowedBooleans) if (typeof req.body[key] === 'boolean') patch[key] = req.body[key];
+  if (req.body.windowMinutes !== undefined) patch.windowMinutes = Number(req.body.windowMinutes);
+  if (req.body.retentionDays !== undefined) patch.retentionDays = Number(req.body.retentionDays);
+  if (req.body.duplicateMode !== undefined) patch.duplicateMode = req.body.duplicateMode;
+  if (req.body.similarityThreshold !== undefined) patch.similarityThreshold = Number(req.body.similarityThreshold);
 
-  for (const key of allowedBooleans) {
-    if (typeof req.body[key] === 'boolean') {
-      data[key] = req.body[key];
-    }
-  }
-
-  if (
-    WINDOW_OPTIONS.includes(Number(req.body.windowMinutes))
-  ) {
-    data.windowMinutes = Number(req.body.windowMinutes);
-  }
-
-  if (
-    RETENTION_OPTIONS.includes(Number(req.body.retentionDays))
-  ) {
-    data.retentionDays = Number(req.body.retentionDays);
-  }
-
-  if (['exact', 'similar'].includes(req.body.duplicateMode)) {
-    data.duplicateMode = req.body.duplicateMode;
-  }
-
-  if (Number.isFinite(Number(req.body.similarityThreshold))) {
-    data.similarityThreshold = Math.min(
-      0.95,
-      Math.max(0.4, Number(req.body.similarityThreshold))
-    );
-  }
-
-  if (typeof req.body.botPaused === 'boolean') {
-    data.botPaused = req.body.botPaused;
-  }
-
-  // La mise en forme est volontairement exclue de cette route globale.
-
+  if (typeof req.body.botPaused === 'boolean') data.botPaused = req.body.botPaused;
+  if (Object.keys(patch).length) {
+    try { saveChannelProfileSettings(profileChannelId, patch); }
+    catch (error) { return res.status(400).json({ error: String(error?.message || error) }); }
+  } else if (typeof req.body.botPaused === 'boolean') saveNow();
   trimHistory();
-  saveData();
-  if (data.enabled && !data.botPaused) resumeDeferredJobs();
-
-  res.json({ ok: true });
+  const activeProfileSettings = profileChannelId && profileChannelId !== 'all' ? channelProfileSettingsFor(profileChannelId) : data;
+  if (activeProfileSettings.enabled && !data.botPaused) resumeDeferredJobs();
+  res.json({ ok: true, profileChannelId: profileChannelId || null });
 });
 
 app.post('/api/rules', (req, res) => {
+  const profileChannelId = String(req.body?.profileChannelId || '');
   const { list, value, action, index } = req.body;
-
-  const lists = [
-    'bannedWords',
-    'blockedPhrases',
-    'blockedDomains',
-    'allowedDomains'
-  ];
-
-  if (!lists.includes(list)) {
-    return res.status(400).json({
-      error: 'Liste inconnue'
-    });
-  }
-
+  const lists = ['bannedWords', 'blockedPhrases', 'blockedDomains', 'allowedDomains'];
+  if (!lists.includes(list)) return res.status(400).json({ error: 'Liste inconnue' });
+  let settings;
+  try { settings = channelProfileSettingsFor(profileChannelId); }
+  catch { return res.status(400).json({ error: 'Sélectionne un profil de canal valide.' }); }
+  const next = [...(settings[list] || [])];
   if (action === 'remove') {
     const i = Number(index);
-
-    if (
-      Number.isInteger(i) &&
-      i >= 0 &&
-      i < data[list].length
-    ) {
-      data[list].splice(i, 1);
-    }
+    if (Number.isInteger(i) && i >= 0 && i < next.length) next.splice(i, 1);
   } else {
-    const valueToAdd = String(value || '')
-      .trim()
-      .slice(0, 200);
-
-    if (!valueToAdd) {
-      return res.status(400).json({
-        error: 'Valeur vide'
-      });
-    }
-
+    const valueToAdd = String(value || '').trim().slice(0, 200);
+    if (!valueToAdd) return res.status(400).json({ error: 'Valeur vide' });
     const normalized = list.includes('Domains')
-      ? valueToAdd
-          .toLowerCase()
-          .replace(/^https?:\/\//, '')
-          .replace(/^www\./, '')
-          .split('/')[0]
+      ? valueToAdd.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]
       : valueToAdd;
-
-    if (
-      !data[list].some(
-        item =>
-          String(item).toLowerCase() ===
-          normalized.toLowerCase()
-      )
-    ) {
-      data[list].push(normalized);
-    }
+    if (!next.some(item => String(item).toLowerCase() === normalized.toLowerCase())) next.push(normalized);
   }
-
-  saveData();
-
-  res.json({
-    ok: true,
-    rules: {
-      bannedWords: data.bannedWords,
-      blockedPhrases: data.blockedPhrases,
-      blockedDomains: data.blockedDomains,
-      allowedDomains: data.allowedDomains
-    }
-  });
+  try {
+    saveChannelProfileSettings(profileChannelId, { [list]: next });
+    const saved = channelProfileSettingsFor(profileChannelId);
+    res.json({ ok: true, profileChannelId, rules: Object.fromEntries(lists.map(key => [key, saved[key]])) });
+  } catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
 });
 
-// Remplacements de texte : remplace la liste complète (désactivés conservés).
 app.post('/api/text-replacements', (req, res) => {
+  const profileChannelId = String(req.body?.profileChannelId || '');
   const result = normalizeReplacements(req.body?.replacements);
   if (!result.ok) return res.status(400).json({ error: result.error });
-
-  data.textReplacements = result.replacements;
-  saveData();
+  try { saveChannelProfileSettings(profileChannelId, { textReplacements: result.replacements }); }
+  catch (error) { return res.status(400).json({ error: String(error?.message || error) }); }
   appendAudit(__dirname, {
     type: 'text_replacements_updated',
-    message: 'Liste de remplacements de texte mise à jour depuis le tableau de bord.',
-    details: { count: result.replacements.length, enabled: result.replacements.filter(rule => rule.enabled).length }
+    message: 'Liste de remplacements de texte mise à jour pour un profil de canal.',
+    details: { profileChannelId, count: result.replacements.length, enabled: result.replacements.filter(rule => rule.enabled).length }
   });
-
-  res.json({ ok: true, textReplacements: data.textReplacements });
+  res.json({ ok: true, profileChannelId, textReplacements: channelProfileSettingsFor(profileChannelId).textReplacements });
 });
 
 app.post('/api/undo/:id', async (req, res) => {
