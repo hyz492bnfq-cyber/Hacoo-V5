@@ -473,6 +473,7 @@ const pendingAlbums = new Map();
 let pollingStartedAt = null;
 let lastTelegramOk = null;
 let errorBurst = 0;
+const channelErrorBursts = new Map();
 let lastHealthCheck = null;
 let healthCheckRunning = false;
 let lastHealthAlertAt = 0;
@@ -1026,33 +1027,27 @@ async function notifyAdmin(text) {
   }
 }
 
-function noteError(error) {
+function noteError(error, channelId = CHANNEL_ID) {
   data.stats.errors++;
-
   data.stats.lastError = {
     time: new Date().toISOString(),
     message: String(error?.message || error).slice(0, 500)
   };
-
+  const profileId = String(channelId || CHANNEL_ID);
+  const burst = (channelErrorBursts.get(profileId) || 0) + 1;
+  channelErrorBursts.set(profileId, burst);
   errorBurst++;
-
   saveData();
-
   console.error('Erreur du bot :', error?.stack || error);
-
-  if (errorBurst === 1) {
-    notifyAdmin(
-      `Erreur : ${String(error?.message || error).slice(0, 350)}`
-    );
+  if (burst === 1) {
+    notifyAdmin(`Erreur sur le canal ${profileId} : ${String(error?.message || error).slice(0, 300)}`);
   }
-
-  if (data.pauseOnErrorBurst && errorBurst >= 5) {
-    data.botPaused = true;
-    saveData();
-
-    notifyAdmin(
-      'Le bot est mis en pause après plusieurs erreurs rapprochées. Vérifie le tableau de bord.'
-    );
+  const settings = channelProfileSettingsFor(profileId);
+  if (settings.pauseOnErrorBurst && burst >= 5) {
+    try { saveChannelProfileSettings(profileId, { enabled: false }); }
+    catch (saveError) { console.error('Pause automatique du canal impossible :', saveError?.message || saveError); }
+    channelErrorBursts.set(profileId, 0);
+    notifyAdmin(`Le canal ${profileId} a été mis en pause après plusieurs erreurs rapprochées. Les autres canaux restent indépendants.`);
   }
 }
 
@@ -1848,6 +1843,7 @@ async function processMessages(ctx, messages, options = {}) {
   data.stats.lastActivity = new Date().toISOString();
   lastTelegramOk = data.stats.lastActivity;
   errorBurst = 0;
+  channelErrorBursts.set(String(first.chat?.id || CHANNEL_ID), 0);
 
   const reason = messages
     .map(message => moderationReason(message, settings))
@@ -2559,7 +2555,7 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
         job.attempts = attempt;
         job.lastError = String(error?.message || error).slice(0, 400);
         job.updatedAt = Date.now();
-        noteError(error);
+        noteError(error, job.messages?.[0]?.chat?.id || CHANNEL_ID);
         const retryable = isRetryableJobError(error);
         if (!retryable || attempt === 4) {
           job.status = 'failed';
@@ -2704,7 +2700,7 @@ async function finalizePendingAlbum(groupId, album) {
     try { persistPendingAlbum(album); } catch (saveError) { noteError(saveError); }
     pendingAlbums.set(groupId, album);
     album.timer = setTimeout(() => finalizePendingAlbum(groupId, album), pendingAlbumRetryDelay(album.attempts));
-    noteError(error);
+    noteError(error, album.anchor?.chat?.id || CHANNEL_ID);
     notifyAdmin(`Album conservé en attente après une erreur. Il sera réessayé automatiquement. ID : ${groupId}. ${album.lastError}`).catch(() => {});
   }
 }
@@ -3431,7 +3427,7 @@ function queueChannelPost(ctx) {
     if (channelSettings.groupPhotos && observeForPhotoGroup(ctx, message, mode)) return;
     if (mode === 'manual') {
       interceptManualPublication(ctx, [message]).catch(error => {
-        noteError(error);
+        noteError(error, message.chat?.id || CHANNEL_ID);
         notifyAdmin(`Interception du message ${message.message_id} à vérifier : la publication est conservée dans la file si la première sauvegarde a abouti. Vérifie le canal avant toute nouvelle action. ${String(error?.message || error).slice(0, 250)}`).catch(() => {});
       });
     } else enqueueProcessMessages(ctx, [message]);
