@@ -264,3 +264,20 @@ test('Resender surveille les messages entrants, sortants et albums sans double-d
     { connection: 'sync-1', ids: [102, 103] }
   ]);
 });
+
+test('Resender exige le droit Publier des messages sur un canal de diffusion', async () => {
+  const client = { async getEntity() { return { className: 'Channel', title: 'Destination', broadcast: true, adminRights: { inviteUsers: true } }; } };
+  await assert.rejects(republish(client, '-1002', [{ id: 1, message: 'test' }]),
+    error => error.code === 'CHAT_ADMIN_REQUIRED' && /Publier des messages/.test(error.message));
+});
+test('Resender accepte un canal de diffusion si le compte peut publier', async () => {
+  const client = { async getEntity() { return { className: 'Channel', title: 'Destination', broadcast: true, adminRights: { postMessages: true } }; },
+    async sendMessage() { return { id: 1 }; } };
+  await assert.doesNotReject(republish(client, '-1002', [{ id: 1, message: 'test' }]));
+});
+test('Diagnostic distingue les groupes des canaux de diffusion', async () => {
+  const { inspectDestinationPermissions } = require('../lib/channel-sync-resender');
+  const client = { async getEntity() { return { className: 'Channel', title: 'Groupe', megagroup: true, bannedRights: {} }; } };
+  const result = await inspectDestinationPermissions(client, '-1002');
+  assert.equal(result.canPublish, true); assert.equal(result.kind, 'groupe');
+});
