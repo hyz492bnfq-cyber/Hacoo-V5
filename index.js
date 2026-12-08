@@ -2921,7 +2921,7 @@ async function publishManualPublication(item) {
 }
 
 // ---------- CHANNEL SYNC : Resender / compte personnel ----------
-let resenderRuntime = null; let resenderLogin = null; let resenderWatching = false; let channelPurgeRunning = false; let vaultBackupRunning = false; let vaultRestoreRunning = false;
+let resenderRuntime = null; let resenderLogin = null; let resenderWatching = false; let resenderWatchStats = null; let channelPurgeRunning = false; let vaultBackupRunning = false; let vaultRestoreRunning = false;
 const PUBLICATION_VAULT_ROOT = path.resolve(String(process.env.PUBLICATION_VAULT_DIR || path.join(path.dirname(DATA_FILE), 'private-publication-vault')));
 function publicationVaultKey() { return publicationVault.getKey(process.env.PUBLICATION_VAULT_KEY); }
 function vaultMediaName(message) {
@@ -3029,7 +3029,7 @@ async function activeResenderClient() {
   if (!resenderRuntime.client.connected) await resenderRuntime.client.connect();
   if (!await resenderRuntime.client.checkAuthorization()) throw new Error('Session personnelle expirée : reconnecte-toi.');
   if (!resenderWatching) {
-    watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => {
+    resenderWatchStats = watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => {
       if (connection.mode === 'manual') {
         queueChannelSyncPost(connection, messages);
         return;
@@ -4910,16 +4910,27 @@ app.get('/api/channel-sync/diagnostics', async (_req, res) => {
     const account = { id: String(me?.id || ''), username: me?.username ? '@' + String(me.username) : null,
       firstName: String(me?.firstName || '').slice(0, 80),
       phone: me?.phone ? String(me.phone).replace(/.(?=.{2})/g, '•') : null };
+    const watchStats = resenderWatchStats?.getStats?.() || {};
     const connections = await Promise.all(channelSyncConnections().map(async connection => {
       const base = { id: String(connection.id || ''), enabled: Boolean(connection.enabled), mode: connection.mode || 'automatic',
         sourceChatId: String(connection.sourceChatId || ''), destinationChatId: String(connection.destinationChatId || '') };
-      if (!base.destinationChatId) return { ...base, status: 'invalid', reason: 'Aucun canal de destination sélectionné.' };
+      const activity = watchStats[base.id] || { detectedPosts: 0, forwardedPosts: 0, errors: 0, lastSeenAt: null, lastError: null };
+      let source = { accessible: false, title: null, latestMessageId: null, reason: null };
+      if (base.sourceChatId) {
+        try {
+          const entity = await client.getEntity(base.sourceChatId);
+          const latest = await client.getMessages(entity, { limit: 1 });
+          source = { accessible: true, title: String(entity?.title || entity?.username || base.sourceChatId).slice(0, 120),
+            latestMessageId: Number(latest?.[0]?.id || 0) || null, reason: null };
+        } catch (error) { source.reason = String(error?.errorMessage || error?.message || error).slice(0, 220); }
+      }
+      if (!base.destinationChatId) return { ...base, source, activity, status: 'invalid', reason: 'Aucun canal de destination sélectionné.' };
       try {
         const permission = await inspectResenderDestination(client, base.destinationChatId);
-        return { ...base, ...permission, status: permission.canPublish ? 'ready' : 'missing_permission' };
-      } catch (error) { return { ...base, status: 'unreachable', reason: String(error?.errorMessage || error?.message || error).slice(0, 260) }; }
+        return { ...base, ...permission, source, activity, status: permission.canPublish ? 'ready' : 'missing_permission' };
+      } catch (error) { return { ...base, source, activity, status: 'unreachable', reason: String(error?.errorMessage || error?.message || error).slice(0, 260) }; }
     }));
-    res.json({ ok: true, checkedAt: new Date().toISOString(), account, connections });
+    res.json({ ok: true, watching: resenderWatching, checkedAt: new Date().toISOString(), account, connections });
   } catch (error) { res.status(502).json({ ok: false, error: String(error?.errorMessage || error?.message || error).slice(0, 300) }); }
 });
 app.get('/api/channel-sync/resender', async (_req, res) => {
