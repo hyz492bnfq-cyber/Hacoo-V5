@@ -5111,6 +5111,9 @@ app.get('/api/state', (_req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
+  // Seul le contrôle d'urgence reste global. Tous les réglages de traitement
+  // doivent passer par /api/channel-settings avec un profil explicite.
+  if (Object.keys(req.body || {}).some(key => key !== 'botPaused')) return res.status(400).json({ error: 'Les réglages fonctionnels doivent être enregistrés sur un profil de canal.' });
   const allowedBooleans = [
     'enabled',
     'manualPublicationMode',
@@ -5183,7 +5186,11 @@ app.post('/api/settings', (req, res) => {
 });
 
 app.post('/api/rules', (req, res) => {
-  const { list, value, action, index } = req.body;
+  const { list, value, action, index, profileChannelId } = req.body;
+  const profileId = String(profileChannelId || '');
+  if (!profileId || profileId === 'all') return res.status(400).json({ error: 'Sélectionne un profil de canal.' });
+  const profile = channelProfileSettingsFor(profileId);
+  const profileRules = { bannedWords: [...(profile.bannedWords || [])], blockedPhrases: [...(profile.blockedPhrases || [])], blockedDomains: [...(profile.blockedDomains || [])], allowedDomains: [...(profile.allowedDomains || [])] };
 
   const lists = [
     'bannedWords',
@@ -5200,14 +5207,7 @@ app.post('/api/rules', (req, res) => {
 
   if (action === 'remove') {
     const i = Number(index);
-
-    if (
-      Number.isInteger(i) &&
-      i >= 0 &&
-      i < data[list].length
-    ) {
-      data[list].splice(i, 1);
-    }
+    if (Number.isInteger(i) && i >= 0 && i < profileRules[list].length) profileRules[list].splice(i, 1);
   } else {
     const valueToAdd = String(value || '')
       .trim()
@@ -5228,43 +5228,31 @@ app.post('/api/rules', (req, res) => {
       : valueToAdd;
 
     if (
-      !data[list].some(
-        item =>
-          String(item).toLowerCase() ===
-          normalized.toLowerCase()
-      )
+      !profileRules[list].some(item => String(item).toLowerCase() === normalized.toLowerCase())
     ) {
-      data[list].push(normalized);
+      profileRules[list].push(normalized);
     }
   }
 
-  saveData();
-
-  res.json({
-    ok: true,
-    rules: {
-      bannedWords: data.bannedWords,
-      blockedPhrases: data.blockedPhrases,
-      blockedDomains: data.blockedDomains,
-      allowedDomains: data.allowedDomains
-    }
-  });
+  saveChannelProfileSettings(profileId, profileRules);
+  res.json({ ok: true, rules: profileRules });
 });
 
 // Remplacements de texte : remplace la liste complète (désactivés conservés).
 app.post('/api/text-replacements', (req, res) => {
+  const profileId = String(req.body?.profileChannelId || '');
+  if (!profileId || profileId === 'all') return res.status(400).json({ error: 'Sélectionne un profil de canal.' });
   const result = normalizeReplacements(req.body?.replacements);
   if (!result.ok) return res.status(400).json({ error: result.error });
 
-  data.textReplacements = result.replacements;
-  saveData();
+  saveChannelProfileSettings(profileId, { textReplacements: result.replacements });
   appendAudit(__dirname, {
     type: 'text_replacements_updated',
     message: 'Liste de remplacements de texte mise à jour depuis le tableau de bord.',
     details: { count: result.replacements.length, enabled: result.replacements.filter(rule => rule.enabled).length }
   });
 
-  res.json({ ok: true, textReplacements: data.textReplacements });
+  res.json({ ok: true, textReplacements: channelProfileSettingsFor(profileId).textReplacements });
 });
 
 app.post('/api/undo/:id', async (req, res) => {
