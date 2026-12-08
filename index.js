@@ -668,14 +668,15 @@ function recordHistory(entry) {
 }
 
 function addDuplicate(entry) {
-  data.duplicateHistory.push({
-    time: new Date().toISOString(),
-    chatId: String(entry.chatId || CHANNEL_ID),
-    ...entry
-  });
-
-  data.duplicateHistory =
-    data.duplicateHistory.slice(-MAX_HISTORY);
+  const chatId = String(entry.chatId || CHANNEL_ID);
+  if (channelProfileSettingsFor(chatId).logHistory) {
+    data.duplicateHistory.push({
+      time: new Date().toISOString(),
+      chatId,
+      ...entry
+    });
+    data.duplicateHistory = data.duplicateHistory.slice(-MAX_HISTORY);
+  }
 
   data.stats.duplicates++;
 
@@ -1565,7 +1566,7 @@ function findTextDuplicate(text, groupId, messageId, photoFileId = null, setting
   const now = Date.now();
   const cutoff = now - Number(settings.windowMinutes) * 60000;
   const targetChatId = String(chatId || CHANNEL_ID);
-  data.textSeen = data.textSeen.filter(item => item.time >= cutoff);
+  data.textSeen = data.textSeen.filter(item => item.time >= now - Number(channelProfileSettingsFor(item.chatId || CHANNEL_ID).windowMinutes) * 60000);
 
   const key = norm(text, settings.compareLinks);
   if (!key) return null;
@@ -1621,7 +1622,7 @@ async function findImageDuplicate(ctx, message, settings = data) {
 
   const cutoff = Date.now() - Number(settings.windowMinutes) * 60000;
   const chatId = String(message.chat?.id || CHANNEL_ID);
-  data.imageHashes = data.imageHashes.filter(item => item.time >= cutoff);
+  data.imageHashes = data.imageHashes.filter(item => item.time >= Date.now() - Number(channelProfileSettingsFor(item.chatId || CHANNEL_ID).windowMinutes) * 60000);
 
   const currentText = msgText(message);
   const match = data.imageHashes.find(item =>
@@ -1868,7 +1869,7 @@ async function processMessages(ctx, messages, options = {}) {
         const signature = signatures.join(':');
         const cutoff = Date.now() - Number(profileSettings.windowMinutes) * 60000;
         const chatId = String(first.chat?.id || CHANNEL_ID);
-        data.albumSeen = data.albumSeen.filter(item => item.time >= cutoff);
+        data.albumSeen = data.albumSeen.filter(item => item.time >= Date.now() - Number(channelProfileSettingsFor(item.chatId || CHANNEL_ID).windowMinutes) * 60000);
         const exactAlbumMatch = data.albumSeen.find(item => String(item.chatId || CHANNEL_ID) === chatId && item.signature === signature);
         if (exactAlbumMatch) {
           const status = await deleteMessageGroup(ctx, messages, 'Doublon exact : album et fichiers identiques');
