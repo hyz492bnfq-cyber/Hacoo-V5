@@ -1257,6 +1257,7 @@ async function loadChannelSync(){
   const [sync,r]=await Promise.all([api('/api/channel-sync?profileChannelId='+encodeURIComponent(channelSyncProfileId)),api('/api/channel-sync/resender')]);
   if(channelSyncProfileId==='all'&&(sync.profiles||[]).length){
    channelSyncProfileId=String(sync.profiles[0].id);store('channelSyncProfileId',channelSyncProfileId);
+   await loadCore();
    return loadChannelSync();
   }
   if(channelSyncProfileId!=='all'&&!(sync.profiles||[]).some(p=>String(p.id)===String(channelSyncProfileId))){
