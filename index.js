@@ -1843,7 +1843,7 @@ async function processMessages(ctx, messages, options = {}) {
   errorBurst = 0;
 
   const reason = messages
-    .map(message => moderationReason(message))
+    .map(message => moderationReason(message, settings))
     .find(Boolean);
 
   if (reason) {
@@ -2279,6 +2279,7 @@ function observeForPhotoGroup(ctx, message, mode = 'automatic') {
   }
 
   const now = Date.now();
+  if (photoGroup && String(photoGroup.anchor?.chat?.id || '') !== String(message.chat?.id || '')) flushPhotoGroup();
   const canAppend = shouldAppendPhotoToGroup(
     photoGroup,
     message,
@@ -2715,7 +2716,7 @@ function restorePersistentWork() {
       // les updates Telegram déjà en attente peuvent encore arriver.
       startedAt: Date.now(),
       lastMessageAt: Date.now(),
-      mode: record.mode === 'manual' || (!record.mode && data.manualPublicationMode) ? 'manual' : 'automatic',
+      mode: record.mode === 'manual' || (!record.mode && channelProfileSettingsFor(record.anchor?.chat?.id || record.ctx?.chat?.id || CHANNEL_ID).manualPublicationMode) ? 'manual' : 'automatic',
       attempts: Number(record.attempts || 0),
       state: record.state || 'collecting',
       lastError: record.lastError || null,
@@ -3415,7 +3416,7 @@ function queueChannelPost(ctx) {
   const telegramGroupId = message.media_group_id;
   if (!telegramGroupId) {
     const mode = channelSettings.manualPublicationMode ? 'manual' : 'automatic';
-    if (observeForPhotoGroup(ctx, message, mode)) return;
+    if (channelSettings.groupPhotos && observeForPhotoGroup(ctx, message, mode)) return;
     if (mode === 'manual') {
       interceptManualPublication(ctx, [message]).catch(error => {
         noteError(error);
