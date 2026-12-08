@@ -808,7 +808,7 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
 
    <section class="tab" id="tab-settings" aria-label="Paramètres">
 <div class="card stack" style="margin-bottom:16px">
- <div class="row between wrap"><div><b>Profil de canal</b><p class="small muted">Les réglages de publication et de mise en forme sont indépendants pour chaque canal sélectionné.</p></div><select id="channelProfileSelect" aria-label="Profil de canal" style="min-width:170px;max-width:100%"><option value="all">Tous les canaux</option></select></div>
+ <div class="row between wrap"><div><b>Profil de canal</b><p class="small muted">Tous les réglages de traitement sont propres au canal sélectionné. Choisis un canal précis pour les consulter et les modifier ; « Tous les canaux » sert uniquement à afficher les connexions.</p></div><select id="channelProfileSelect" aria-label="Profil de canal" style="min-width:170px;max-width:100%"><option value="all">Tous les canaux</option></select></div>
 </div>
 <div class="set-title">Publication et mise en forme</div>
 <div class="set-cols">
@@ -1468,7 +1468,7 @@ async function busy(btn,label,fn){
 
 /* ============ État ============ */
 const S={state:null,v6:null,schedules:[],control:null,journal:null,tab:'home'};
-const st=()=>channelFormatState?.settings||(channelSyncProfileId==='all'?{}:S.state?.settings||{});
+const st=()=>channelFormatState?.settings||{};
 const botState=()=>{const s=st();return{enabled:s.enabled!==false,paused:Boolean(S.state?.settings?.botPaused),stats:S.state?.settings?.stats||{}};};
 const rt=()=>S.state?.runtime||{};
 function tgOk(){
