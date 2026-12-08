@@ -19,6 +19,7 @@ const publicationVault = require('./lib/publication-vault');
 const { inspectPublication } = require('./lib/prepublication');
 const { normalizeReplacements, applyTextReplacements } = require('./lib/text-replacements');
 const { CHANNEL_FORMAT_KEYS, resolveChannelFormat, migrateChannelFormats, validateChannelFormatPatch } = require('./lib/channel-format-settings');
+const { CHANNEL_PROFILE_SETTING_KEYS, resolveChannelProfileSettings, migrateChannelProfileSettings, validateChannelProfileSettingsPatch } = require('./lib/channel-profile-settings');
 const { cleanPresentationLine, removeRepeatedPublicationLines, hasAffiliateDisclosure, hasPublicationLink, hasSubstantivePublicationText, removeAffiliateDisclosureLines } = require('./lib/presentation-cleaner');
 const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line');
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
@@ -166,6 +167,8 @@ const DEFAULTS = {
   formatFooterItalic: true,
   channelFormatSettings: {},
   channelFormatSettingsVersion: 0,
+  channelProfileSettings: {},
+  channelProfileSettingsVersion: 0,
 
   bannedWords: [],
   blockedPhrases: [],
@@ -856,6 +859,21 @@ function transformPublicationText(text, maxLength = 4096, entities = [], setting
 function channelFormatSettingsFor(profileId) {
   return { ...data, ...resolveChannelFormat(data, profileId, DEFAULTS) };
 }
+function channelProfileSettingsFor(profileId) {
+  return { ...data, ...resolveChannelProfileSettings(data, profileId, DEFAULTS), ...channelFormatSettingsFor(profileId) };
+}
+function saveChannelProfileSettings(profileId, patch) {
+  const id = String(profileId || '').trim();
+  if (!id || id === 'all') throw new Error('Sélectionne un canal précis avant d’enregistrer ses paramètres.');
+  const profiles = channelSyncProfiles();
+  if (!profiles.some(profile => String(profile.id) === id)) throw new Error('Le canal sélectionné est introuvable. Actualise la liste des canaux.');
+  const safePatch = validateChannelProfileSettingsPatch(patch, DEFAULTS);
+  if (Number(data.channelProfileSettingsVersion || 0) < 1) migrateChannelProfileSettings(data, profiles.map(profile => profile.id), id, DEFAULTS);
+  const current = resolveChannelProfileSettings(data, id, DEFAULTS);
+  data.channelProfileSettings[id] = { ...current, ...safePatch };
+  saveNow();
+  return data.channelProfileSettings[id];
+}
 function saveChannelFormatSettings(profileId, patch) {
   const id = String(profileId || '').trim();
   if (!id || id === 'all') throw new Error('Sélectionne un canal précis avant d’enregistrer sa mise en forme.');
@@ -871,7 +889,7 @@ function saveChannelFormatSettings(profileId, patch) {
   return data.channelFormatSettings[id];
 }
 function channelSyncRuleSettings(connection) {
-  const base = channelFormatSettingsFor(connection?.destinationChatId);
+  const base = channelProfileSettingsFor(connection?.destinationChatId);
   return buildChannelSyncRuleSettings({ ...data, ...base }, DEFAULTS, connection);
 }
 function channelSyncShouldForward(messages, connection) {
@@ -4864,6 +4882,23 @@ app.put('/api/hacoo-auto-append', (req, res) => {
   res.json({ ok: true, rules: data.hacooAutoAppendRules });
 });
 
+app.get('/api/channel-settings', (req, res) => {
+  const profileChannelId = String(req.query.profileChannelId || '');
+  const profiles = channelSyncProfiles();
+  if (!profileChannelId || profileChannelId === 'all' || !profiles.some(profile => String(profile.id) === profileChannelId)) {
+    return res.status(400).json({ error: 'Sélectionne un profil de canal valide.' });
+  }
+  const settings = channelProfileSettingsFor(profileChannelId);
+  res.set('Cache-Control', 'no-store');
+  res.json({ profileChannelId, settings: Object.fromEntries(CHANNEL_PROFILE_SETTING_KEYS.map(key => [key, settings[key] ?? DEFAULTS[key]])), profiles });
+});
+app.put('/api/channel-settings', (req, res) => {
+  try {
+    const settings = saveChannelProfileSettings(req.body?.profileChannelId, req.body?.settings);
+    res.json({ ok: true, profileChannelId: String(req.body.profileChannelId), settings });
+  } catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
+});
+
 app.get('/api/channel-format', (req, res) => {
   const profileChannelId = String(req.query.profileChannelId || 'all');
   const profiles = channelSyncProfiles();
@@ -5018,13 +5053,19 @@ app.post('/api/channel-sync/copy-recent', async (req, res) => {
   } catch (error) { res.status(502).json({ error: `Import Resender impossible : ${String(error?.errorMessage || error?.message || error).slice(0, 250)}` }); }
 });
 
-app.get('/api/state', (_req, res) => {
+app.get('/api/state', (req, res) => {
   trimHistory();
+  const profileChannelId = String(req.query.profileChannelId || '');
+  const profiles = channelSyncProfiles();
+  const profileSettings = profileChannelId && profileChannelId !== 'all' && profiles.some(profile => String(profile.id) === profileChannelId)
+    ? channelProfileSettingsFor(profileChannelId)
+    : data;
 
   res.json({
     daily: dailyStats(),
+    selectedProfileId: profileChannelId || 'all',
     settings: {
-      ...data,
+      ...profileSettings,
       history: undefined,
       deletions: undefined,
       duplicateHistory: undefined,
@@ -5093,160 +5134,72 @@ app.get('/api/state', (_req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
+  const profileChannelId = String(req.body?.profileChannelId || '');
+  const patch = {};
   const allowedBooleans = [
-    'enabled',
-    'manualPublicationMode',
-    'hacooLinkReplacementEnabled',
-    'hashtags',
-    'dashLines',
-    'blockLinks',
-    'blockMentions',
-    'cleanHashtags',
-    'cleanLinks',
-    'cleanMentions',
-    'cleanEmptyLines',
-    'cleanEmojis',
-    'duplicates',
-    'duplicateImages',
-    'duplicateAlbums',
-    'detectSimilarText',
-    'detectModifiedImages',
-    'compareLinks',
-    'blockForwarded',
-    'allowPhotos',
-    'allowVideos',
-    'allowDocuments',
-    'allowText',
-    'groupPhotos',
-    'logHistory',
+    'enabled', 'manualPublicationMode', 'hacooLinkReplacementEnabled',
+    'hashtags', 'dashLines', 'blockLinks', 'blockMentions', 'cleanHashtags',
+    'cleanLinks', 'cleanMentions', 'cleanEmptyLines', 'cleanEmojis',
+    'duplicates', 'duplicateImages', 'duplicateAlbums', 'detectSimilarText',
+    'detectModifiedImages', 'compareLinks', 'blockForwarded', 'allowPhotos',
+    'allowVideos', 'allowDocuments', 'allowText', 'groupPhotos', 'logHistory',
     'pauseOnErrorBurst'
   ];
+  for (const key of allowedBooleans) if (typeof req.body[key] === 'boolean') patch[key] = req.body[key];
+  if (req.body.windowMinutes !== undefined) patch.windowMinutes = Number(req.body.windowMinutes);
+  if (req.body.retentionDays !== undefined) patch.retentionDays = Number(req.body.retentionDays);
+  if (req.body.duplicateMode !== undefined) patch.duplicateMode = req.body.duplicateMode;
+  if (req.body.similarityThreshold !== undefined) patch.similarityThreshold = Number(req.body.similarityThreshold);
 
-  for (const key of allowedBooleans) {
-    if (typeof req.body[key] === 'boolean') {
-      data[key] = req.body[key];
-    }
-  }
-
-  if (
-    WINDOW_OPTIONS.includes(Number(req.body.windowMinutes))
-  ) {
-    data.windowMinutes = Number(req.body.windowMinutes);
-  }
-
-  if (
-    RETENTION_OPTIONS.includes(Number(req.body.retentionDays))
-  ) {
-    data.retentionDays = Number(req.body.retentionDays);
-  }
-
-  if (['exact', 'similar'].includes(req.body.duplicateMode)) {
-    data.duplicateMode = req.body.duplicateMode;
-  }
-
-  if (Number.isFinite(Number(req.body.similarityThreshold))) {
-    data.similarityThreshold = Math.min(
-      0.95,
-      Math.max(0.4, Number(req.body.similarityThreshold))
-    );
-  }
-
-  if (typeof req.body.botPaused === 'boolean') {
-    data.botPaused = req.body.botPaused;
-  }
-
-  // La mise en forme est volontairement exclue de cette route globale.
-
+  if (typeof req.body.botPaused === 'boolean') data.botPaused = req.body.botPaused;
+  if (Object.keys(patch).length) {
+    try { saveChannelProfileSettings(profileChannelId, patch); }
+    catch (error) { return res.status(400).json({ error: String(error?.message || error) }); }
+  } else if (typeof req.body.botPaused === 'boolean') saveNow();
   trimHistory();
-  saveData();
   if (data.enabled && !data.botPaused) resumeDeferredJobs();
-
-  res.json({ ok: true });
+  res.json({ ok: true, profileChannelId: profileChannelId || null });
 });
 
 app.post('/api/rules', (req, res) => {
+  const profileChannelId = String(req.body?.profileChannelId || '');
   const { list, value, action, index } = req.body;
-
-  const lists = [
-    'bannedWords',
-    'blockedPhrases',
-    'blockedDomains',
-    'allowedDomains'
-  ];
-
-  if (!lists.includes(list)) {
-    return res.status(400).json({
-      error: 'Liste inconnue'
-    });
-  }
-
+  const lists = ['bannedWords', 'blockedPhrases', 'blockedDomains', 'allowedDomains'];
+  if (!lists.includes(list)) return res.status(400).json({ error: 'Liste inconnue' });
+  let settings;
+  try { settings = channelProfileSettingsFor(profileChannelId); }
+  catch { return res.status(400).json({ error: 'Sélectionne un profil de canal valide.' }); }
+  const next = [...(settings[list] || [])];
   if (action === 'remove') {
     const i = Number(index);
-
-    if (
-      Number.isInteger(i) &&
-      i >= 0 &&
-      i < data[list].length
-    ) {
-      data[list].splice(i, 1);
-    }
+    if (Number.isInteger(i) && i >= 0 && i < next.length) next.splice(i, 1);
   } else {
-    const valueToAdd = String(value || '')
-      .trim()
-      .slice(0, 200);
-
-    if (!valueToAdd) {
-      return res.status(400).json({
-        error: 'Valeur vide'
-      });
-    }
-
+    const valueToAdd = String(value || '').trim().slice(0, 200);
+    if (!valueToAdd) return res.status(400).json({ error: 'Valeur vide' });
     const normalized = list.includes('Domains')
-      ? valueToAdd
-          .toLowerCase()
-          .replace(/^https?:\/\//, '')
-          .replace(/^www\./, '')
-          .split('/')[0]
+      ? valueToAdd.toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0]
       : valueToAdd;
-
-    if (
-      !data[list].some(
-        item =>
-          String(item).toLowerCase() ===
-          normalized.toLowerCase()
-      )
-    ) {
-      data[list].push(normalized);
-    }
+    if (!next.some(item => String(item).toLowerCase() === normalized.toLowerCase())) next.push(normalized);
   }
-
-  saveData();
-
-  res.json({
-    ok: true,
-    rules: {
-      bannedWords: data.bannedWords,
-      blockedPhrases: data.blockedPhrases,
-      blockedDomains: data.blockedDomains,
-      allowedDomains: data.allowedDomains
-    }
-  });
+  try {
+    saveChannelProfileSettings(profileChannelId, { [list]: next });
+    const saved = channelProfileSettingsFor(profileChannelId);
+    res.json({ ok: true, profileChannelId, rules: Object.fromEntries(lists.map(key => [key, saved[key]])) });
+  } catch (error) { res.status(400).json({ error: String(error?.message || error) }); }
 });
 
-// Remplacements de texte : remplace la liste complète (désactivés conservés).
 app.post('/api/text-replacements', (req, res) => {
+  const profileChannelId = String(req.body?.profileChannelId || '');
   const result = normalizeReplacements(req.body?.replacements);
   if (!result.ok) return res.status(400).json({ error: result.error });
-
-  data.textReplacements = result.replacements;
-  saveData();
+  try { saveChannelProfileSettings(profileChannelId, { textReplacements: result.replacements }); }
+  catch (error) { return res.status(400).json({ error: String(error?.message || error) }); }
   appendAudit(__dirname, {
     type: 'text_replacements_updated',
-    message: 'Liste de remplacements de texte mise à jour depuis le tableau de bord.',
-    details: { count: result.replacements.length, enabled: result.replacements.filter(rule => rule.enabled).length }
+    message: 'Liste de remplacements de texte mise à jour pour un profil de canal.',
+    details: { profileChannelId, count: result.replacements.length, enabled: result.replacements.filter(rule => rule.enabled).length }
   });
-
-  res.json({ ok: true, textReplacements: data.textReplacements });
+  res.json({ ok: true, profileChannelId, textReplacements: channelProfileSettingsFor(profileChannelId).textReplacements });
 });
 
 app.post('/api/undo/:id', async (req, res) => {
