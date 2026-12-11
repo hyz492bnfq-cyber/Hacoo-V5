@@ -21,7 +21,7 @@ const { normalizeReplacements, applyTextReplacements } = require('./lib/text-rep
 const { CHANNEL_FORMAT_KEYS, resolveChannelFormat, migrateChannelFormats, validateChannelFormatPatch } = require('./lib/channel-format-settings');
 const { CHANNEL_PROFILE_SETTING_KEYS, resolveChannelProfileSettings, migrateChannelProfileSettings, validateChannelProfileSettingsPatch } = require('./lib/channel-profile-settings');
 const { cleanPresentationLine, removeRepeatedPublicationLines, hasAffiliateDisclosure, hasPublicationLink, hasSubstantivePublicationText, removeAffiliateDisclosureLines } = require('./lib/presentation-cleaner');
-const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = require('./lib/promo-line');
+const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine, getPromoCodeFromLine } = require('./lib/promo-line');
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
 const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
@@ -933,6 +933,7 @@ function formatPostText(text, maxLength = 4096, entities = [], settings = data) 
    lines[titleIndex]=prefix+cleanTitle+suffix;
    let couponInserted=hasExistingPromoLine(lines,titleIndex);
    const output=[];
+   const seenPromoCodes=new Set();
    for(let i=0;i<lines.length;i++){
     const line=lines[i],trimmed=line.trim();
     if(isPromoPlaceholderLine(trimmed)){
@@ -940,6 +941,11 @@ function formatPostText(text, maxLength = 4096, entities = [], settings = data) 
      continue;
     }
     if(isExistingPromoLine(trimmed)){
+     const promoCode=getPromoCodeFromLine(trimmed);
+     // Different source labels can describe the same coupon. Keep the first
+     // occurrence of each actual code, rather than publishing it twice.
+     if(promoCode&&seenPromoCodes.has(promoCode))continue;
+     if(promoCode)seenPromoCodes.add(promoCode);
      const preservedCoupon=cleanPresentationLine(line,{edgesOnly:true});
      if(preservedCoupon)output.push(preservedCoupon);
      couponInserted=true;continue;

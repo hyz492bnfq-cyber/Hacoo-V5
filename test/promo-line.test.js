@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine } = require('../lib/promo-line');
+const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine, getPromoCodeFromLine } = require('../lib/promo-line');
 
 test('reconnaît les codes promo existants sans modifier leur valeur', () => {
   assert.equal(isExistingPromoLine('-15% coupon : MONCODE 🎁'), true);
@@ -38,4 +38,19 @@ test('n’ajoute pas un second coupon lorsque la publication contient déjà Cod
     'https://c.onlyaff.app/dUUmbX'
   ];
   assert.equal(hasExistingPromoLine(lines, 0), true);
+});
+
+test('reconnaît les libellés coupon avec deux-points répétés', () => {
+  assert.equal(isExistingPromoLine('coupon-15%: : M2REPS'), true);
+  assert.equal(isExistingPromoLine('coupon-15%: M2REPS'), true);
+  assert.equal(isPromoPlaceholderLine('coupon-15%: :'), true);
+  assert.equal(isExistingPromoLine('coupon-15%: :'), false);
+  assert.equal(getPromoCodeFromLine('coupon-15%: : M2REPS'), 'M2REPS');
+  assert.equal(getPromoCodeFromLine('Code –15% : M2REPS'), 'M2REPS');
+});
+
+test('extrait les codes sans confondre deux promotions distinctes', () => {
+  assert.equal(getPromoCodeFromLine('Code –15% : M2REPS'), 'M2REPS');
+  assert.equal(getPromoCodeFromLine('Coupon -10% : AUTRE10 🎁'), 'AUTRE10');
+  assert.equal(getPromoCodeFromLine('Référence produit AB-123'), '');
 });
