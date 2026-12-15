@@ -26,7 +26,7 @@ const { productLinks, replaceProductLink } = require('./lib/manual-link');
 const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
 const { transformBoonbuyPublication, transformBoonbuyEntities } = require('./lib/boonbuy-affiliate-links');
-const { createSchedule, createSchedules, listSchedules, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
+const { createSchedule, createSchedules, listSchedules, listScheduleReviews, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
 const { remember: rememberMemory, list: listMemory } = require('./lib/semantic-memory');
 const { inspectCandidate, stageCandidate } = require('./lib/deployment-manager');
 const { deployCandidate, rollbackDeployment, githubConfig } = require('./lib/fadehost-deployer');
@@ -4207,7 +4207,7 @@ app.get('/api/v6/overview', (_req, res) => {
 });
 
 app.get('/api/v6/schedules', (_req, res) => {
-  res.json({ schedules: listSchedules(__dirname) });
+  res.json({ schedules: listSchedules(__dirname), reviews: listScheduleReviews(__dirname) });
 });
 
 app.post('/api/v6/schedules', (req, res) => {
@@ -4615,7 +4615,8 @@ app.post('/api/assistant/apply', (req, res) => {
 
 app.get('/api/manual-publications', (_req, res) => {
   const scheduleRows = listSchedules(__dirname);
-  const scheduleById = new Map(scheduleRows.map(row => [row.id, row]));
+  const reviews = listScheduleReviews(__dirname);
+  const scheduleById = new Map([...reviews, ...scheduleRows].map(row => [row.id, row]));
   const nextSchedule = scheduleRows.filter(row => row.status === 'scheduled').sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))[0] || null;
   res.json({
     enabled: Boolean(data.manualPublicationMode),
@@ -4624,10 +4625,10 @@ app.get('/api/manual-publications', (_req, res) => {
       paused: Boolean(data.botPaused),
       botEnabled: data.enabled !== false,
       scheduled: scheduleRows.filter(row => row.status === 'scheduled').length,
-      blocked: scheduleRows.filter(row => row.status === 'blocked').length,
-      uncertain: scheduleRows.filter(row => row.status === 'uncertain').length,
+      blocked: reviews.filter(row => row.status === 'blocked').length,
+      uncertain: reviews.filter(row => row.status === 'uncertain').length,
       nextScheduledAt: nextSchedule?.scheduledAt || null,
-      nextError: scheduleRows.find(row => ['blocked', 'uncertain'].includes(row.status))?.lastError || null
+      nextError: reviews[0]?.lastError || null
     },
     pending: (data.manualPublications || []).map(manualPublicationSummary),
     history: (data.manualPublicationHistory || []).slice(-200).reverse().map(manualPublicationSummary),

@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'); const assert = require('node:assert/strict');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
-const { createSchedule, listSchedules, cancelSchedule, recoverSendingSchedules, processDueSchedules } = require('../lib/publication-scheduler');
+const { createSchedule, listSchedules, listScheduleReviews, cancelSchedule, recoverSendingSchedules, processDueSchedules } = require('../lib/publication-scheduler');
 test('requires future time, stores schedule, cancels only unsent work', () => {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hacoo-sched-'));
  const row=createSchedule(root,{text:'Publication planifiée sans doublon',scheduledAt:new Date(Date.now()+3600000).toISOString(),targetChannel:'-1001'});
@@ -31,4 +31,25 @@ test('sends due publications one at a time so the dispatcher can apply a safe sh
  const finalRows=JSON.parse(fs.readFileSync(path.join(dir,'scheduled-publications.json'),'utf8'));
  assert.equal(second.changed,true); assert.equal(calls.length,2); assert.equal(finalRows[1].status,'sent');
  fs.rmSync(root,{recursive:true,force:true});
+});
+
+test('review includes old blocked and uncertain records without dispatching them', async (t) => {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'hacoo-sched-review-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const dir=path.join(root,'workspace'); fs.mkdirSync(dir,{recursive:true});
+ const scheduledAt=new Date(Date.now()-1000).toISOString();
+ const incident=(id,status)=>({id,status,scheduledAt,text:'Preview',lastError:'motif',targetChannel:'-1001',media:[{fileId:'private'}]});
+ const rows=[incident('b','blocked'),incident('u','uncertain'),...Array.from({length:100},(_,i)=>({id:'s'+i,status:'sent'}))];
+ const file=path.join(dir,'scheduled-publications.json'); const original=JSON.stringify(rows);
+ fs.writeFileSync(file,original);
+ assert.equal(listSchedules(root).length,100);
+ assert.deepEqual(listScheduleReviews(root),[
+  {id:'u',status:'uncertain',scheduledAt,preview:'Preview',lastError:'motif'},
+  {id:'b',status:'blocked',scheduledAt,preview:'Preview',lastError:'motif'}
+ ]);
+ let attempts=0;
+ const options={rootDir:root,bot:{api:{sendMessage:async()=>{attempts++;throw new Error('unexpected send');}}},data:{},allowedChannels:['-1001']};
+ for(let i=0;i<2;i++) assert.deepEqual(await processDueSchedules(options),{changed:false});
+ assert.equal(attempts,0);
+ assert.equal(fs.readFileSync(file,'utf8'),original);
 });
