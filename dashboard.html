@@ -586,7 +586,7 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
     </div>
     <div class="grid12">
      <div class="card c6"><div class="card-h"><div><h3>Commissions Hacoo · 7 jours</h3><p class="sub">Hors commandes annulées</p></div><button class="linkbtn" data-goto="affiliate" type="button">Détails</button></div><div class="stat-line"><span class="big-n" id="homeCommTotal">—</span><span id="homeCommDelta"></span></div><div id="homeComm" class="ch" data-noswipe></div></div>
-     <div class="card c6"><div class="card-h"><div><h3>Publications programmées</h3><p class="sub">À venir et à vérifier</p></div></div><div id="homeSchedules" class="list"></div></div>
+     <div class="card c6"><div class="card-h"><div><h3>Publications programmées</h3><p class="sub">À venir et à vérifier</p></div></div><div id="homeSchedules" class="list"></div><section id="homeScheduleReviews" aria-label="Publications à vérifier" hidden><h4>À vérifier</h4><div id="homeScheduleReviewList" class="list"></div></section></div>
     </div>
     <div class="card"><div class="card-h"><div><h3>Activité récente</h3><p class="sub">Dernières actions du bot</p></div><button class="linkbtn" data-goto="activity" type="button">Tout voir</button></div><div id="homeRecent" class="list" style="margin-top:14px"></div></div>
    </section>
@@ -1080,15 +1080,15 @@ function renderManual(){
  $('#manualPendingCount').textContent=nf(manualItems.length);
  $('#queueAllManual').disabled=!manualItems.some(item=>item.status==='pending');
  const dispatcher=S.manualDispatcher||{};
- $('#manualQueueStatus').textContent=dispatcher.paused
+ const dispatcherLabel=dispatcher.paused
   ? '⏸️ File suspendue : le bot est en pause. Utilise « Reprendre » pour autoriser les envois programmés.'
   : !dispatcher.botEnabled
    ? 'La surveillance automatique est désactivée, mais la file programmée continue de fonctionner.'
    : dispatcher.scheduled
     ? `File active · ${nf(dispatcher.scheduled)} publication(s) programmée(s)${dispatcher.nextScheduledAt?' · prochaine : '+fdate(dispatcher.nextScheduledAt):''}`
-    : dispatcher.blocked||dispatcher.uncertain
-     ? `Attention : ${nf(dispatcher.blocked)} bloquée(s), ${nf(dispatcher.uncertain)} à vérifier. Consulte le détail de chaque publication.`
-     : 'File active · aucune publication en attente d’envoi.';
+    : 'File active · aucune publication prévue.';
+ $('#manualQueueStatus').textContent=dispatcherLabel+(dispatcher.blocked||dispatcher.uncertain
+  ? ` · ${nf(dispatcher.blocked)} bloquée(s) avant envoi · ${nf(dispatcher.uncertain)} envoi(s) incertain(s). Aucun renvoi automatique.`:'');
  $('#manualKpiPending').textContent=nf(manualItems.filter(x=>['pending','delete_failed','saving'].includes(x.status)).length);
  $('#manualKpiPublished').textContent=nf(manualHistory.length);
  $('#manualKpiFailed').textContent=nf(manualItems.filter(x=>x.status==='failed'||x.status==='delete_failed'||x.status==='uncertain').length);
@@ -1472,7 +1472,7 @@ async function busy(btn,label,fn){
 
 
 /* ============ État ============ */
-const S={state:null,v6:null,schedules:[],control:null,journal:null,tab:'home'};
+const S={state:null,v6:null,schedules:[],scheduleReviews:[],scheduleReviewComplete:false,schedulesStale:false,control:null,journal:null,tab:'home'};
 const st=()=>S.state?.settings||{};
 const botState=()=>{const s=st();return{enabled:s.enabled!==false,paused:Boolean(s.botPaused),stats:s.stats||{}};};
 const rt=()=>S.state?.runtime||{};
@@ -1512,13 +1512,18 @@ async function loadCore(manual=false){
  const [a,b,c,d]=await Promise.allSettled([api('/api/state?profileChannelId='+encodeURIComponent(channelSyncProfileId||'all')),api('/api/v6/status'),api('/api/v6/schedules'),api('/api/v6/autonomy/control')]);
  if(a.status==='fulfilled')S.state=a.value;
  if(b.status==='fulfilled')S.v6=b.value;
- if(c.status==='fulfilled')S.schedules=c.value.schedules||[];
+ if(c.status==='fulfilled'){
+  S.schedules=c.value.schedules||[];
+  S.scheduleReviewComplete=Array.isArray(c.value.reviews);
+  S.scheduleReviews=S.scheduleReviewComplete?c.value.reviews:S.schedules.filter(isScheduleReview);
+ }
+ S.schedulesStale=c.status==='rejected';
  if(d.status==='fulfilled')S.control=d.value;
  const net=$('#netNotice');
  if(a.status==='rejected'){net.innerHTML=`<span class="ai">${ic('alert')}</span><div class="ab"><div><b>Connexion impossible</b><p>${esc(a.reason.message)}</p></div></div>`;net.classList.remove('hidden');}
  else net.classList.add('hidden');
  renderAll();btn.classList.remove('spin');
- if(manual&&a.status==='fulfilled')toast('Données à jour','ok');
+ if(manual&&a.status==='fulfilled'&&!S.schedulesStale)toast('Données à jour','ok');
 }
 
 /* ============ Rendu : en-tête, accueil ============ */
@@ -1533,6 +1538,11 @@ function renderTop(){
  const v=S.v6?.version;$('#verLine').textContent=v?`v${v} · Centre de contrôle`:'Centre de contrôle';
  $('#connSub').textContent=S.state?(ok?`Telegram connecté · dernière activité ${ago(b.stats.lastActivity)}`:'Aucune réponse récente de Telegram'):'Vérification de l’état du bot…';
 }
+function isScheduleReview(row){return row.status==='blocked'||row.status==='uncertain';}
+function scheduleReviewCounts(rows){
+ const blocked=rows.filter(x=>x.status==='blocked').length;
+ return `${nf(blocked)} bloquée(s) avant envoi · ${nf(rows.length-blocked)} envoi(s) incertain(s)`;
+}
 function buildAlerts(){
  const out=[];if(!S.state)return out;
  const r=rt();
@@ -1543,8 +1553,9 @@ function buildAlerts(){
   const old=Number(r.oldestPendingAgeSeconds||0);
   out.push({lvl:old>900?'warn':'info',t:`${r.pendingJobs||0} tâche(s) en attente${r.pendingAlbums?` · ${r.pendingAlbums} album(s)`:''}`,p:old>900?`La plus ancienne attend depuis ${Math.floor(old/60)} min : elle semble bloquée.`:'Le bot les traite. Relance seulement si ça stagne.',acts:[{k:'retry',l:'Relancer la file'}]});
  }
- const bad=S.schedules.filter(x=>['uncertain','blocked'].includes(x.status));
- if(bad.length)out.push({lvl:'bad',t:`${bad.length} publication(s) programmée(s) à vérifier`,p:'Une publication est bloquée ou son envoi est incertain (elle ne sera jamais renvoyée automatiquement).',acts:[{k:'goSched',l:'Voir'}]});
+ if(S.schedulesStale)out.push({lvl:'warn',t:'Programmation non actualisée',p:'La dernière lecture a échoué. Les résultats conservés peuvent être périmés.',acts:[{k:'refresh',l:'Actualiser'}]});
+ const bad=S.scheduleReviews;
+ if(bad.length)out.push({lvl:'bad',t:`${nf(bad.length)} publication(s) à vérifier`,p:`${scheduleReviewCounts(bad)}. Aucun renvoi automatique.${S.scheduleReviewComplete?'':' Liste limitée aux dernières entrées.'}`,acts:[{k:'goSched',l:'Voir les détails'}]});
  if(S.state&&!r.geminiConfigured)out.push({lvl:'info',t:'Gemini non configuré',p:'Ajoute GEMINI_API_KEY dans FadeHost pour l’analyse IA des doublons : sans elle, les ressemblances incertaines ne sont pas supprimées.',acts:[]});
  if(autoInfo().paused)out.push({lvl:'info',t:'IA autonome en pause',p:'Elle n’analyse plus et ne propose rien tant qu’elle n’est pas reprise.',acts:[]});
  return out;
@@ -1603,7 +1614,10 @@ function schedItem(x,withCancel){
  return `<div class="item"><div class="row between"><span class="tag ${k}">${esc(lab)}</span><span class="small muted">${esc(fdate(x.scheduledAt))}</span></div><div class="x">${esc(clip(x.preview||'',140))}</div>${x.lastError?`<div class="m">⚠ ${esc(x.lastError)}</div>`:''}${x.status==='uncertain'?'<div class="m">Vérifie le canal Telegram : l’envoi a peut-être réussi. Aucun renvoi automatique.</div>':''}${withCancel&&['scheduled','blocked'].includes(x.status)?`<div><button class="btn sm danger" data-cancel-sched="${esc(x.id)}" type="button">Annuler</button></div>`:''}</div>`;
 }
 function renderHomeLists(){
- const sch=S.schedules.filter(x=>['scheduled','sending','uncertain','blocked'].includes(x.status)).sort((a,b)=>ts(a.scheduledAt)-ts(b.scheduledAt)).slice(0,4);
+ const sch=S.schedules.filter(x=>['scheduled','sending'].includes(x.status)).sort((a,b)=>ts(a.scheduledAt)-ts(b.scheduledAt)).slice(0,4);
+ const reviews=S.scheduleReviews;
+ $('#homeScheduleReviews').hidden=!reviews.length;
+ $('#homeScheduleReviewList').innerHTML=reviews.map(x=>schedItem(x,false)).join('');
  $('#homeSchedules').innerHTML=sch.length?sch.map(x=>schedItem(x,true)).join(''):`<div class="empty">${ic('clock')}Aucune publication programmée.</div>`;
  const rows=(S.state?.history||[]).slice(0,6);
  $('#homeRecent').innerHTML=rows.length?rows.map(histItem.bind(null,false)).join(''):`<div class="empty">${ic('pulse')}Aucune action récente.</div>`;
@@ -1639,7 +1653,7 @@ document.addEventListener('click',async e=>{
  if(al){
   const k=al.dataset.alert;
   if(k==='refresh')return loadCore(true);
-  if(k==='goSched'){const t=$('#homeSchedules');if(t)t.scrollIntoView({behavior:reduceMotion()?'auto':'smooth',block:'center'});return;}
+  if(k==='goSched'){const t=$('#homeScheduleReviews');if(t)t.scrollIntoView({behavior:reduceMotion()?'auto':'smooth',block:'center'});return;}
   if(k==='retry')return busy(al,'…',()=>execAction(k));
   if(k==='albumSent'||k==='albumNotSent'){
    const sent=k==='albumSent';
