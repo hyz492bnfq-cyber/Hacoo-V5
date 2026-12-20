@@ -41,7 +41,7 @@ const { runProjectTask, isEngineeringRequest } = require('./lib/project-agent');
 const { supportsTelegramMediaGroup, manualPhotoContextMedia, nextAlbumWaitMs, recoverInterruptedPublications, preserveCapturedPublication, interceptedMessagesWereRemoved, pendingAlbumRecord, pendingAlbumRetryDelay, manualAlbumCaptions, remainingAlbumMessages } = require('./lib/manual-publication');
 const { shouldAppendPhotoToGroup } = require('./lib/photo-grouping');
 const { isTelegramMessageAlreadyGone } = require('./lib/telegram-errors');
-const { photoGroupRecoveryAction } = require('./lib/photo-group-recovery');
+const { photoGroupRecoveryAction, photoGroupSendErrorState, photoGroupNeedsReview, isTelegramRateLimitRejection } = require('./lib/photo-group-recovery');
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
 const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, inspectDestinationPermissions: inspectResenderDestination, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
@@ -1025,11 +1025,13 @@ async function notifyAdmin(text) {
       ADMIN_ID,
       `⚠️ M2 HACOO BOT\n${text}`
     );
+    return true;
   } catch (error) {
     console.error(
       'Alerte admin impossible :',
       error.message
     );
+    return false;
   }
 }
 
@@ -2111,6 +2113,16 @@ async function processMessages(ctx, messages, options = {}) {
 let photoGroup = null;
 let photoGroupFlushChain = Promise.resolve();
 const activePhotoGroupFlushIds = new Set();
+const notifiedUncertainPhotoGroupIds = new Set();
+
+async function notifyUncertainPhotoGroup(group) {
+  const id = Number(group.sourceAnchorId || group.anchor?.message_id);
+  if (!Number.isFinite(id) || notifiedUncertainPhotoGroupIds.has(id)) return;
+  notifiedUncertainPhotoGroupIds.add(id);
+  const channel = CHANNEL_ID;
+  const sent = await notifyAdmin(`ALERTE ALBUM INCERTAIN : vérifie le canal ${channel} et la publication source ${id}. Les originaux sont conservés. Aucun renvoi automatique. ${group.lastSendError ? `Erreur : ${group.lastSendError}. ` : ''}Dans le tableau de bord, confirme si tout l'album est publié ou si le morceau concerné est absent.`);
+  if (!sent) notifiedUncertainPhotoGroupIds.delete(id);
+}
 
 function persistPhotoGroup(group) {
   if (!group?.anchor?.message_id) throw new Error('Impossible de persister un groupe photo sans identifiant source.');
@@ -2131,7 +2143,8 @@ function persistPhotoGroup(group) {
     nextChunkIndex: Number(group.nextChunkIndex || 0),
     sentMessageIds: Array.isArray(group.sentMessageIds) ? [...group.sentMessageIds] : [],
     sendingChunkIndex: Number.isInteger(group.sendingChunkIndex) ? group.sendingChunkIndex : null,
-    sendStartedAt: group.sendStartedAt || null
+    sendStartedAt: group.sendStartedAt || null,
+    lastSendError: group.lastSendError || null
   };
   const id = Number(group.sourceAnchorId || group.anchor.message_id);
   group.sourceAnchorId = id;
@@ -2158,6 +2171,7 @@ function clearPersistedPhotoGroup(group) {
   data.pendingPhotoGroups = (data.pendingPhotoGroups || [])
     .filter(item => Number(item?.sourceAnchorId || item?.anchor?.message_id) !== id);
   if (Number(data.pendingPhotoGroup?.sourceAnchorId || data.pendingPhotoGroup?.anchor?.message_id) === id) data.pendingPhotoGroup = null;
+  notifiedUncertainPhotoGroupIds.delete(id);
   saveNow();
 }
 
@@ -2341,9 +2355,8 @@ async function telegramRateLimitRetry(operation, label) {
     try {
       return await operation();
     } catch (error) {
-      const status = Number(error?.error_code || error?.status || error?.response?.status || 0);
-      const retryAfter = Number(error?.parameters?.retry_after || error?.retry_after || 0);
-      const isRateLimit = status === 429 || retryAfter > 0 || /too many requests/i.test(String(error?.description || error?.message || ''));
+      const retryAfter = Number(error?.parameters?.retry_after || 0);
+      const isRateLimit = isTelegramRateLimitRejection(error);
       if (!isRateLimit || attempt === 3) throw error;
       const delayMs = Math.max(1000, retryAfter * 1000 || (attempt + 1) * 2000);
       console.warn(`${label}: limite Telegram atteint; nouvel essai dans ${delayMs} ms.`);
@@ -2359,7 +2372,7 @@ async function regroupPhotos(group) {
   if (recoveryAction === 'manual_review') {
     group.sendState = 'uncertain';
     persistPhotoGroup(group);
-    notifyAdmin(`ALERTE : résultat d'envoi d'un album incertain. Aucun nouvel envoi automatique pour éviter un doublon. Publication d'origine conservée. Message source : ${group.anchor?.message_id || 'inconnu'}. Vérifie le canal puis résous cette tâche manuellement.`).catch(() => {});
+    notifyUncertainPhotoGroup(group).catch(() => {});
     return;
   }
   // cleanup_failed et sent reprennent uniquement la suppression des originaux.
@@ -2450,11 +2463,17 @@ async function regroupPhotos(group) {
             }), 'Envoi photo')]
           : await telegramRateLimitRetry(() => ctx.api.sendMediaGroup(CHANNEL_ID, chunk), 'Envoi album');
       } catch (error) {
-        // Même une erreur réseau peut survenir après acceptation côté Telegram.
-        group.sendState = 'uncertain';
-        group.lastSendError = String(error?.message || error).slice(0, 300);
+        // Un refus explicite de la Bot API garantit que ce morceau n'a pas été publié.
+        // Une coupure réseau ou une réponse 5xx ne fournit pas cette garantie.
+        group.sendState = photoGroupSendErrorState(error);
+        group.lastSendError = String(error?.description || error?.message || error).slice(0, 300);
+        if (group.sendState === 'ready') group.sendingChunkIndex = null;
         persistPhotoGroup(group);
-        notifyAdmin(`ENVOI INCERTAIN : l'album n'a pas été renvoyé automatiquement pour éviter les doublons. Les originaux sont conservés. Message source : ${anchor.message_id}. Erreur : ${group.lastSendError}`).catch(() => {});
+        if (group.sendState === 'uncertain') {
+          notifyUncertainPhotoGroup(group).catch(() => {});
+        } else {
+          notifyAdmin(`ALBUM REFUSÉ PAR TELEGRAM : aucun envoi de ce morceau. Originaux conservés. Source : ${anchor.message_id}. Erreur : ${group.lastSendError}. Corrige la cause puis utilise Réessayer les tâches en attente dans le tableau de bord.`).catch(() => {});
+        }
         return;
       }
 
@@ -2465,6 +2484,7 @@ async function regroupPhotos(group) {
         }
       }
       group.nextChunkIndex = chunkIndex + 1;
+      group.lastSendError = null;
       group.sendState = 'ready';
       group.sendingChunkIndex = null;
       persistPhotoGroup(group);
@@ -2617,6 +2637,7 @@ function resumeDeferredJobs() {
       sentMessageIds: Array.isArray(record.sentMessageIds) ? record.sentMessageIds : [],
       sendingChunkIndex: Number.isInteger(record.sendingChunkIndex) ? record.sendingChunkIndex : null,
       sendStartedAt: record.sendStartedAt || null,
+      lastSendError: record.lastSendError || null,
       timer: null
     };
     flushPhotoGroup(restored);
@@ -2767,6 +2788,7 @@ function restorePersistentWork() {
       sentMessageIds: Array.isArray(record.sentMessageIds) ? record.sentMessageIds : [],
       sendingChunkIndex: Number.isInteger(record.sendingChunkIndex) ? record.sendingChunkIndex : null,
       sendStartedAt: record.sendStartedAt || null,
+      lastSendError: record.lastSendError || null,
       timer: null
     };
     // Après un redémarrage, la fenêtre de collecte est terminée : on traite
@@ -5136,7 +5158,7 @@ app.get('/api/state', (req, res) => {
         }, 0);
         return oldest ? Math.floor((Date.now() - oldest) / 1000) : 0;
       })(),
-      uncertainAlbumSend: [...(data.pendingPhotoGroups || []), ...(data.pendingPhotoGroup ? [data.pendingPhotoGroup] : [])].some(item => ['sending', 'uncertain'].includes(item?.sendState || '')),
+      uncertainAlbumSend: [...(data.pendingPhotoGroups || []), ...(data.pendingPhotoGroup ? [data.pendingPhotoGroup] : [])].some(item => photoGroupNeedsReview(item, activePhotoGroupFlushIds)),
       lastHealthCheck,
       geminiConfigured: Boolean(GEMINI_API_KEY),
       geminiModel: GEMINI_MODEL,
@@ -5336,9 +5358,7 @@ app.post('/api/album/resolve', (req, res) => {
 
   const pending = Array.isArray(data.pendingPhotoGroups) ? data.pendingPhotoGroups : [];
   const legacy = data.pendingPhotoGroup?.anchor ? [data.pendingPhotoGroup] : [];
-  const uncertain = [...pending, ...legacy].filter(record =>
-    record?.anchor && ['sending', 'uncertain'].includes(String(record.sendState || ''))
-  );
+  const uncertain = [...pending, ...legacy].filter(record => photoGroupNeedsReview(record, activePhotoGroupFlushIds));
   const requestedId = req.body?.sourceAnchorId == null ? null : Number(req.body.sourceAnchorId);
   const record = requestedId == null
     ? uncertain.sort((a, b) => Number(a.sourceAnchorId || a.anchor.message_id) - Number(b.sourceAnchorId || b.anchor.message_id))[0]
@@ -5376,8 +5396,10 @@ app.post('/api/album/resolve', (req, res) => {
     record.sendState = 'ready';
   }
 
+  notifiedUncertainPhotoGroupIds.delete(sourceId);
   record.sourceAnchorId = sourceId;
   record.sendingChunkIndex = null;
+  record.lastSendError = null;
   record.resolvedAt = new Date().toISOString();
   record.resolution = action;
   data.pendingPhotoGroups = [
@@ -5599,9 +5621,8 @@ setInterval(async () => {
       lastStaleQueueAlertAt = Date.now();
       await notifyAdmin(`ALERTE FILE BLOQUÉE : une tâche attend depuis ${Math.floor((Date.now() - oldestPendingAt) / 60000)} minutes. Le bot répond à Telegram, mais une publication semble bloquée. Ouvre le tableau de bord et vérifie les tâches en attente avant de relancer.`);
     }
-    if ([...(data.pendingPhotoGroups || []), ...(data.pendingPhotoGroup ? [data.pendingPhotoGroup] : [])].some(item => ['sending', 'uncertain'].includes(item?.sendState || '')) && Date.now() - lastStaleQueueAlertAt > 10 * 60 * 1000) {
-      lastStaleQueueAlertAt = Date.now();
-      await notifyAdmin(`ALERTE ALBUM INCERTAIN : un album nécessite une vérification manuelle. Le bot ne le renverra pas automatiquement afin d'éviter un doublon.`);
+    for (const record of [...(data.pendingPhotoGroups || []), ...(data.pendingPhotoGroup ? [data.pendingPhotoGroup] : [])]) {
+      if (photoGroupNeedsReview(record, activePhotoGroupFlushIds)) await notifyUncertainPhotoGroup(record);
     }
   } catch (error) {
     lastHealthCheck = new Date().toISOString();
