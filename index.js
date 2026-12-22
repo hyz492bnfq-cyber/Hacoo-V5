@@ -26,6 +26,7 @@ const { productLinks, replaceProductLink } = require('./lib/manual-link');
 const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
 const { transformBoonbuyPublication, transformBoonbuyEntities } = require('./lib/boonbuy-affiliate-links');
+const { remapTelegramEntities, sanitizeTelegramEntities } = require('./lib/telegram-entities');
 const { createSchedule, createSchedules, listSchedules, listScheduleReviews, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
 const { remember: rememberMemory, list: listMemory } = require('./lib/semantic-memory');
 const { inspectCandidate, stageCandidate } = require('./lib/deployment-manager');
@@ -992,13 +993,13 @@ function publicationFooterEntities(text, settings = data){
  return [{type:'italic',offset:value.length-footer.length,length:footer.length}];
 }
 
-function publicationEntities(text, sourceEntities = [], settings = data) {
+function publicationEntities(text, sourceEntities = [], settings = data, sourceText = text) {
  const value = String(text || '');
- const entities = transformBoonbuyEntities(value, sourceEntities);
+ const entities = transformBoonbuyEntities(value, remapTelegramEntities(sourceText, value, sourceEntities));
  for (const entity of publicationFooterEntities(value, settings)) {
   if (!entities.some(existing => existing?.type === entity.type && Number(existing.offset) === entity.offset && Number(existing.length) === entity.length)) entities.push(entity);
  }
- return entities;
+ return sanitizeTelegramEntities(value, entities);
 }
 
 function makeCaptionPayload(message) {
@@ -2062,7 +2063,7 @@ async function processMessages(ctx, messages, options = {}) {
       const originalEntities = message.entities || message.caption_entities || [];
       const messageSettings = channelProfileSettingsFor(message.chat?.id);
       const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...settings, ...messageSettings });
-      const changedEntities = publicationEntities(changed, originalEntities, messageSettings);
+      const changedEntities = publicationEntities(changed, originalEntities, messageSettings, original);
       const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
 
       if (changed !== original || entitiesChanged) {
@@ -2401,12 +2402,15 @@ async function regroupPhotos(group) {
     sourceMessages.map(message => msgText(message).trim()).filter(Boolean).join('\n')
   );
 
-  let finalCaption = caption;
-  let entities = captionMessage.caption_entities || captionMessage.entities;
-
   const captionSettings = channelFormatSettingsFor(captionMessage.chat?.id);
-  finalCaption = transformPublicationText(caption, 1024, captionMessage.caption_entities || captionMessage.entities || [], { ...data, ...captionSettings });
-  entities = publicationEntities(finalCaption, captionMessage.caption_entities || captionMessage.entities || [], captionSettings);
+  const allSourceEntities = sourceMessages.flatMap(message => message.caption_entities || message.entities || []);
+  const finalCaption = transformPublicationText(caption, 1024, allSourceEntities, { ...data, ...captionSettings });
+  // Chaque photo peut porter une légende : ses offsets sont relatifs à son texte,
+  // jamais à la légende consolidée. Repositionner avant de générer les liens.
+  const remappedEntities = sourceMessages.flatMap(message => remapTelegramEntities(
+    msgText(message), finalCaption, message.caption_entities || message.entities || []
+  ));
+  const entities = publicationEntities(finalCaption, remappedEntities, captionSettings, finalCaption);
 
   const media = items.map(message => ({
     type: 'photo',
@@ -2838,7 +2842,7 @@ async function captureManualPublication(ctx, messages) {
     const sourceEntities = message.entities || message.caption_entities || [];
     const messageSettings = channelProfileSettingsFor(message.chat?.id);
     const transformed = transformPublicationText(original, message.caption !== undefined || message.photo || message.video || message.document || message.animation || message.audio || message.voice ? 1024 : 4096, sourceEntities, { ...data, ...messageSettings });
-    const transformedEntities = publicationEntities(transformed, sourceEntities.filter(entity => entity?.type === 'text_link'), messageSettings);
+    const transformedEntities = publicationEntities(transformed, sourceEntities.filter(entity => entity?.type === 'text_link'), messageSettings, original);
     const textChanged = transformed !== original;
     const entitiesChanged = JSON.stringify(transformedEntities) !== JSON.stringify(sourceEntities);
     if (!textChanged && !entitiesChanged) continue;
@@ -2951,7 +2955,7 @@ async function publishManualPublication(item) {
     const sentIds = [];
     const contextMedia = manualPhotoContextMedia(messages);
     const captionSource = messages.find(message => msgText(message).trim()) || messages[0];
-    const captionEntities = publicationEntities(item.text || '', captionSource?.caption_entities || captionSource?.entities || [], publicationSettings);
+    const captionEntities = publicationEntities(item.text || '', captionSource?.caption_entities || captionSource?.entities || [], publicationSettings, msgText(captionSource || {}));
     if (supportsTelegramMediaGroup(messages) || (contextMedia && contextMedia.length >= 2)) {
       const albumMessages = contextMedia || messages;
       const captions = manualAlbumCaptions(albumMessages, {
@@ -2969,7 +2973,8 @@ async function publishManualPublication(item) {
           const sourceEntities = contextMedia || item.edited
             ? (index === 0 ? captionEntities : undefined)
             : (index === 0 && captions[0] === String(m.caption || '') && albumMessages.slice(1).every(message => !String(message.caption || '').trim()) ? (m.caption_entities || undefined) : undefined);
-          if (sourceEntities?.length) entry.caption_entities = sourceEntities;
+          const safeEntities = sanitizeTelegramEntities(caption, sourceEntities);
+          if (safeEntities.length) entry.caption_entities = safeEntities;
         }
         return entry;
       });
@@ -2985,7 +2990,7 @@ async function publishManualPublication(item) {
         const m = sendMessages[index];
         const caption = index === 0 ? (item.text || '') : (m.caption || '');
         let sent;
-        const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || [], publicationSettings) : (m.caption_entities || undefined);
+        const captionEntitiesForSend = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || [], publicationSettings, msgText(m)) : sanitizeTelegramEntities(caption, m.caption_entities);
         if (m.photo) sent = await bot.api.sendPhoto(destinationChatId, m.photo.at(-1).file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.video) sent = await bot.api.sendVideo(destinationChatId, m.video.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.document) sent = await bot.api.sendDocument(destinationChatId, m.document.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
@@ -2993,7 +2998,7 @@ async function publishManualPublication(item) {
         else if (m.audio) sent = await bot.api.sendAudio(destinationChatId, m.audio.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.voice) sent = await bot.api.sendVoice(destinationChatId, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.sticker) sent = await bot.api.sendSticker(destinationChatId, m.sticker.file_id);
-        else if (index === 0) sent = await bot.api.sendMessage(destinationChatId, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings), link_preview_options: { is_disabled: false } });
+        else if (index === 0) sent = await bot.api.sendMessage(destinationChatId, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings, msgText(m)), link_preview_options: { is_disabled: false } });
         if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
       }
     }
