@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const { activeProviders, testProvider, testConfiguredProviders } = require('./lib/provider-manager');
 const { labStatus, createProposal, generateCandidate, listCandidates } = require('./lib/self-development-lab');
 const { appendAudit } = require('./lib/audit-log');
+const { prepareRequestedQueueRecovery, archiveRequestedRetryFailure } = require('./lib/requested-queue-recovery');
 const { autonomyStatus, runAutonomyCycle } = require('./lib/autonomy-engine');
 const { readControl, updateControl, readAudit } = require('./lib/autonomy-control');
 const { supervisorStatus, runSupervisorCycle } = require('./lib/autonomous-supervisor');
@@ -190,6 +191,7 @@ const DEFAULTS = {
   textSeen: [],
   albumSeen: [],
   pendingJobs: [],
+  pendingQueueRecovery20261223: null,
   pendingAlbums: [],
   completedAlbums: [],
   pendingPhotoGroups: [],
@@ -1732,6 +1734,9 @@ function markJobCompleted(job) {
   job.stage = 'completed';
   job.completedAt = Date.now();
   data.pendingJobs = data.pendingJobs.filter(item => item.id !== job.id);
+  if (Array.isArray(data.pendingQueueRecovery20261223?.retryIds)) {
+    data.pendingQueueRecovery20261223.retryIds = data.pendingQueueRecovery20261223.retryIds.filter(id => id !== job.id);
+  }
   saveNow();
 }
 
@@ -2554,6 +2559,9 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
   if (alreadyDone) {
     if (existingJobId) {
       data.pendingJobs = data.pendingJobs.filter(item => item.id !== existingJobId);
+      if (Array.isArray(data.pendingQueueRecovery20261223?.retryIds)) {
+        data.pendingQueueRecovery20261223.retryIds = data.pendingQueueRecovery20261223.retryIds.filter(id => id !== existingJobId);
+      }
       saveNow();
     }
     return Promise.resolve();
@@ -2607,6 +2615,11 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
     }
     recordHistory({ action: 'failed', reason: 'Tâche conservée pour vérification manuelle', messageId: job.messages[0]?.message_id, text: msgText(job.messages[0] || {}).slice(0, 300), error: String(lastError?.message || lastError || 'Erreur inconnue').slice(0, 400) });
     saveNow();
+    if (archiveRequestedRetryFailure(data, job.id)) {
+      saveNow();
+      appendAudit(__dirname, { type: 'requested_pending_job_archived', message: 'Tâche ancienne archivée après échec de la reprise demandée.', details: { id: job.id } });
+      return;
+    }
     notifyAdmin(`Une publication reste en attente pour vérification manuelle. Elle n'est pas supprimée de la file. ID tâche : ${job.id}. Erreur : ${String(lastError?.message || lastError).slice(0, 250)}`);
   });
   processingQueue = task.catch(() => {});
@@ -2742,6 +2755,22 @@ async function finalizePendingAlbum(groupId, album) {
 
 function restorePersistentWork() {
   restoreOwnMessageIds();
+  // Annulation/reprise ponctuelle demandée par l'administrateur. L'archive
+  // et la file sont persistées ensemble avant de reprendre le travail.
+  const beforeQueue = data.pendingJobs;
+  const beforeRecovery = data.pendingQueueRecovery20261223;
+  try {
+    const recovery = prepareRequestedQueueRecovery(data);
+    if (recovery.status !== 'already-handled') {
+      saveNow();
+      try { appendAudit(__dirname, { type: 'requested_pending_queue_recovery', message: 'Traitement ponctuel des quatre anciennes tâches.', details: recovery }); } catch (error) { console.error('Journal de reprise indisponible :', error?.message || error); }
+      console.log('Reprise ponctuelle de la file :', recovery.status, 'à relancer :', recovery.retry, 'archivées :', recovery.archived);
+    }
+  } catch (error) {
+    data.pendingJobs = beforeQueue;
+    data.pendingQueueRecovery20261223 = beforeRecovery;
+    console.error('Reprise ponctuelle non appliquée :', error?.message || error);
+  }
   // Rejouer d'abord les tâches déjà assemblées avant de collecter de nouveaux messages.
   for (const job of [...(data.pendingJobs || [])]) {
     if (Array.isArray(job.messages) && job.messages.length && job.status !== 'failed' && job.stage !== 'manual_review') {
@@ -5141,6 +5170,7 @@ app.get('/api/state', (req, res) => {
       imageHashes: undefined,
       albumSeen: undefined,
       pendingJobs: undefined,
+      pendingQueueRecovery20261223: undefined,
       pendingAlbums: undefined,
       pendingPhotoGroup: undefined,
       processedMessageIds: undefined,
