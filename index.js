@@ -897,9 +897,12 @@ function channelSyncRuleSettings(connection) {
   const base = channelProfileSettingsFor(connection?.destinationChatId);
   return buildChannelSyncRuleSettings({ ...data, ...base }, DEFAULTS, connection);
 }
-function channelSyncShouldForward(messages, connection) {
+function channelSyncFilterReason(messages, connection) {
   const settings = channelSyncRuleSettings(connection);
-  return !messages.some(message => moderationReason(toModerationMessage(message), settings));
+  return messages.map(message => moderationReason(toModerationMessage(message), settings)).find(Boolean) || null;
+}
+function channelSyncShouldForward(messages, connection) {
+  return !channelSyncFilterReason(messages, connection);
 }
 async function transformChannelSyncText(text, maxLength, entities, connection) {
   const settings = channelSyncRuleSettings(connection);
@@ -3179,17 +3182,17 @@ async function activeResenderClient() {
   if (!resenderRuntime.client.connected) await resenderRuntime.client.connect();
   if (!await resenderRuntime.client.checkAuthorization()) throw new Error('Session personnelle expirée : reconnecte-toi.');
   if (!resenderWatching) {
-    resenderWatchStats = watchResenderConnections(resenderRuntime.client, channelSyncConnections, async (connection, messages) => {
+    const watchedClient = resenderRuntime.client;
+    resenderWatchStats = watchResenderConnections(watchedClient, channelSyncConnections, async (connection, messages) => {
       if (connection.mode === 'manual') {
-        queueChannelSyncPost(connection, messages);
-        return;
+        return queueChannelSyncPost(connection, messages) ? 'queued' : 'duplicate';
       }
-      await forwardChannelSyncAutomatically(resenderRuntime.client, connection, messages);
+      return forwardChannelSyncAutomatically(watchedClient, connection, messages);
     }, (error, connection) => {
       const reason = String(error?.errorMessage || error?.message || error).slice(0, 300);
       console.error('Resender CHANNEL SYNC:', connection?.id || 'connexion inconnue', reason);
       notifyAdmin(`CHANNEL SYNC · ${connection?.id || 'connexion inconnue'} : ${reason}`).catch(() => {});
-    });
+    }, { pollIntervalMs: 30000 });
     resenderWatching = true;
   }
   return resenderRuntime.client;
@@ -3269,6 +3272,14 @@ async function executeChannelPurge(job) {
   }
 }
 function saveResenderSession(runtime) { data.channelSyncResenderSession = runtime.session.save(); saveNow(); }
+function replaceResenderRuntime(runtime) {
+  const previous = resenderRuntime;
+  resenderWatchStats?.stop?.();
+  resenderWatchStats = null;
+  resenderWatching = false;
+  resenderRuntime = runtime;
+  if (previous && previous !== runtime) Promise.resolve().then(() => previous.client.disconnect()).catch(() => {});
+}
 async function runChannelSyncImport(job) {
   if (!job || job.status !== 'queued') return;
   job.status = 'running'; job.startedAt = new Date().toISOString(); saveNow();
@@ -3398,7 +3409,7 @@ function queueChannelSyncPost(connection, messages) {
 async function forwardChannelSyncAutomatically(client, connection, messages) {
   const ordered = [...(messages || [])].filter(Boolean).sort((a, b) => Number(a.id) - Number(b.id));
   const deliveryKey = channelSyncDeliveryKey(connection, ordered);
-  if (!deliveryKey || channelSyncHasDelivery(deliveryKey)) return;
+  if (!deliveryKey || channelSyncHasDelivery(deliveryKey)) return 'duplicate';
   const item = {
     id: `syncauto-${Date.now()}-${crypto.randomBytes(5).toString('hex')}`,
     deliveryKey, connectionId: String(connection.id || ''), mode: 'automatic', status: 'sending',
@@ -3411,9 +3422,10 @@ async function forwardChannelSyncAutomatically(client, connection, messages) {
   recordChannelSyncHistory(item);
   saveNow();
   try {
-    if (!channelSyncShouldForward(ordered, connection)) {
-      item.status = 'filtered'; item.lastError = 'Publication ignorée par les règles de cette connexion.';
-      item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow(); return;
+    const filterReason = channelSyncFilterReason(ordered, connection);
+    if (filterReason) {
+      item.status = 'filtered'; item.lastError = 'Publication ignorée : ' + filterReason;
+      item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow(); return 'filtered';
     }
     const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
     await republishResender(client, connection.destinationChatId, ordered, transformText);
@@ -5111,7 +5123,7 @@ app.get('/api/channel-sync/diagnostics', async (_req, res) => {
       if (!base.destinationChatId) return { ...base, source, activity, status: 'invalid', reason: 'Aucun canal de destination sélectionné.' };
       try {
         const permission = await inspectResenderDestination(client, base.destinationChatId);
-        return { ...base, ...permission, source, activity, status: permission.canPublish ? 'ready' : 'missing_permission' };
+        return { ...base, ...permission, source, activity, status: !source.accessible ? 'source_unreachable' : permission.canPublish ? 'ready' : 'missing_permission' };
       } catch (error) { return { ...base, source, activity, status: 'unreachable', reason: String(error?.errorMessage || error?.message || error).slice(0, 260) }; }
     }));
     res.json({ ok: true, watching: resenderWatching, checkedAt: new Date().toISOString(), account, connections });
@@ -5129,7 +5141,7 @@ app.post('/api/channel-sync/resender/verify', async (req, res) => {
   if (!resenderLogin) return res.status(400).json({ error: 'La connexion doit être recommencée.' });
   try {
     await resenderLogin.runtime.client.invoke(new ResenderApi.auth.SignIn({ phoneNumber: resenderLogin.phone, phoneCodeHash: resenderLogin.phoneCodeHash, phoneCode: String(req.body?.code || '').replace(/\s/g, '') }));
-    saveResenderSession(resenderLogin.runtime); resenderRuntime = resenderLogin.runtime; resenderLogin = null;
+    saveResenderSession(resenderLogin.runtime); replaceResenderRuntime(resenderLogin.runtime); resenderLogin = null;
     await activeResenderClient();
     res.json({ ok: true, watching: resenderWatching });
   } catch (error) {
@@ -5141,7 +5153,7 @@ app.post('/api/channel-sync/resender/password', async (req, res) => {
   if (!resenderLogin || !String(req.body?.password || '')) return res.status(400).json({ error: 'La connexion doit être recommencée.' });
   try {
     await resenderLogin.runtime.client.signInWithPassword({ apiId: TELEGRAM_API_ID, apiHash: TELEGRAM_API_HASH }, { password: String(req.body.password) });
-    saveResenderSession(resenderLogin.runtime); resenderRuntime = resenderLogin.runtime; resenderLogin = null;
+    saveResenderSession(resenderLogin.runtime); replaceResenderRuntime(resenderLogin.runtime); resenderLogin = null;
     await activeResenderClient();
     res.json({ ok: true, watching: resenderWatching });
   } catch (error) { res.status(502).json({ error: String(error?.message || error).slice(0, 250) }); }

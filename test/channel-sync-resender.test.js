@@ -335,3 +335,72 @@ test('Resender publie le modèle converti avec les trois vrais hyperliens, texte
     ]);
   }
 });
+
+test('Le contrôle périodique récupère les nouveaux messages manqués, sans historique ni doublon', async () => {
+  const handlers = [], delivered = [];
+  const peerId = { className: 'PeerChannel', channelId: 55n };
+  const msg = (id, extra = {}) => ({ id, peerId, message: 'post', ...extra });
+  let rows = [msg(100)];
+  const connections = [
+    { id: 'one', enabled: true, sourceChatId: '-10055', destinationChatId: '-10066' },
+    { id: 'two', enabled: true, sourceChatId: '-10055', destinationChatId: '-10077' }
+  ];
+  const watcher = watchConnections({
+    addEventHandler(fn) { handlers.push(fn); },
+    async getEntity(id) { return id; },
+    async getMessages(_entity, options) {
+      return options.minId === undefined ? rows.slice(-1) : rows.filter(row => row.id > options.minId).slice(0, options.limit);
+    }
+  }, () => connections, async (c, messages) => delivered.push([c.id, messages.map(m => m.id)]));
+  await watcher.pollNow();
+  assert.deepEqual(delivered, []);
+  rows.push(msg(101));
+  await watcher.pollNow();
+  await handlers[0]({ message: msg(101) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered, [['one',[101]], ['two',[101]]]);
+  rows.push(msg(102, { groupedId: 9n, date: Math.floor(Date.now()/1000) }), msg(103, { groupedId: 9n, date: Math.floor(Date.now()/1000) }));
+  await watcher.pollNow();
+  assert.equal(delivered.length, 2);
+  rows[2].date -= 30; rows[3].date -= 30;
+  await watcher.pollNow();
+  await handlers[1]({ messages: rows.slice(2) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered.slice(2), [['one',[102,103]], ['two',[102,103]]]);
+  connections.push({id:'new',enabled:true,sourceChatId:'-10055',destinationChatId:'-10088'});
+  await watcher.pollNow();
+  rows.push(msg(104));
+  await watcher.pollNow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered.slice(4), [['one',[104]],['two',[104]],['new',[104]]]);
+  assert.ok(watcher.getStats().new.lastPollAt);
+  watcher.stop();
+});
+
+test('Une connexion lente ne bloque pas une autre destination de la même source', async () => {
+  const handlers = [], sent = [];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const watcher = watchConnections({addEventHandler(fn){handlers.push(fn);}}, () => [
+    {id:'slow',enabled:true,sourceChatId:'-10055',destinationChatId:'-10066'},
+    {id:'fast',enabled:true,sourceChatId:'-10055',destinationChatId:'-10077'}
+  ], async c => { if(c.id==='slow') await gate; sent.push(c.id); });
+  const dispatch = handlers[0]({message:{id:123,peerId:{channelId:55n},message:'test'}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent,['fast']);
+  release();
+  await dispatch;
+  assert.deepEqual(sent,['fast','slow']);
+  watcher.stop();
+});
+
+test('La résolution du canal de destination actualise le cache Telegram si nécessaire', async () => {
+  let refreshed = false, calls = 0;
+  const {inspectDestinationPermissions} = require('../lib/channel-sync-resender');
+  const result = await inspectDestinationPermissions({
+    async getEntity() { if (!refreshed) throw new Error('Could not find the input entity'); return {broadcast:true,creator:true}; },
+    async getDialogs() { calls++; refreshed = true; return []; }
+  }, '-10042');
+  assert.equal(result.canPublish,true);
+  assert.equal(calls,1);
+});
