@@ -63,3 +63,17 @@ test('recrée les entités URL visibles avec les offsets du texte final', () => 
   assert.equal(visible.offset, 5);
   assert.equal(text.slice(visible.offset, visible.offset + visible.length), 'https://example.com/?ref=SASHIMI');
 });
+
+test('LoveGoBuy visible links preserve product parameters and replace invite code', () => {
+  const original = 'https://www.lovegobuy.com/product?shop_type=weidian&id=7862424810&invite_code=UFMF9M';
+  const expected = original.replace('UFMF9M', 'U652I0');
+  assert.equal(transformBoonbuyPublication(original).text, expected);
+  assert.equal(transformBoonbuyPublication(expected).text, expected);
+  assert.equal(transformBoonbuyPublication('https://lovegobuy.com.evil.test/?invite_code=OLD').text, 'https://lovegobuy.com.evil.test/?invite_code=OLD');
+});
+test('LoveGoBuy hidden links preserve labels and other parameters', () => {
+  const url = 'https://lovegobuy.com/product?id=123&invite_code=OLD&shop_type=weidian#details';
+  const entity = { type: 'text_link', offset: 0, length: 4, url };
+  assert.deepEqual(transformBoonbuyEntities('Voir', [entity]), [{ ...entity, url: url.replace('OLD', 'U652I0') }]);
+  assert.equal(entity.url, url);
+});
