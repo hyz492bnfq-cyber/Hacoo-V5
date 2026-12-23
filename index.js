@@ -43,7 +43,7 @@ const { runProjectTask, isEngineeringRequest } = require('./lib/project-agent');
 const { supportsTelegramMediaGroup, manualPhotoContextMedia, nextAlbumWaitMs, recoverInterruptedPublications, preserveCapturedPublication, interceptedMessagesWereRemoved, pendingAlbumRecord, pendingAlbumRetryDelay, manualAlbumCaptions, remainingAlbumMessages } = require('./lib/manual-publication');
 const { shouldAppendPhotoToGroup } = require('./lib/photo-grouping');
 const { isTelegramMessageAlreadyGone } = require('./lib/telegram-errors');
-const { createTelegramHealthMonitor } = require('./lib/telegram-health');
+const { createTelegramHealthMonitor, classifyTelegramProbeError } = require('./lib/telegram-health');
 const { photoGroupRecoveryAction, photoGroupSendErrorState, photoGroupNeedsReview, isTelegramRateLimitRejection } = require('./lib/photo-group-recovery');
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
@@ -1054,6 +1054,9 @@ function noteError(error, channelId = CHANNEL_ID) {
     message: String(error?.message || error).slice(0, 500)
   };
   const profileId = String(channelId || CHANNEL_ID);
+  // Transport outages and Telegram rate limits must not permanently disable a channel.
+  // Keep the error statistics and let the existing retry/uncertain-send policy decide.
+  if (classifyTelegramProbeError(error).retryable) return;
   const burst = (channelErrorBursts.get(profileId) || 0) + 1;
   channelErrorBursts.set(profileId, burst);
   errorBurst++;
@@ -2792,6 +2795,25 @@ function restorePersistentWork() {
   }
   // Réparer les états persistés avant de reprendre les albums. Les tâches
   // déjà engagées lors d'un arrêt sont archivées, pas rejouées à l'aveugle.
+  // One-time administrator-requested cleanup of the existing paused backlog.
+  // Never touch new jobs, active jobs, or uncertain sends.
+  if (!data.pausedQueueCleanup20261223Evening) {
+    const cutoff = Date.parse('2026-12-23T19:50:00Z');
+    const selected = (data.pendingJobs || []).filter(job => {
+      const created = typeof job?.createdAt === 'number' ? job.createdAt : (Number(job?.createdAt) || Date.parse(job?.createdAt || ''));
+      return Number.isFinite(created) && created > 0 && created <= cutoff &&
+        !activeJobIds.has(job.id) && ['queued', 'retry_wait'].includes(job.status || 'queued') &&
+        !['processing', 'moderating_and_deduplicating', 'manual_review'].includes(job.stage) &&
+        !canRunPendingJob(job);
+    });
+    let count = 0;
+    for (const job of selected) {
+      if (archivePendingJob(data, job, 'Annulation demandée par administrateur : ancienne tâche en pause')) count++;
+    }
+    data.pausedQueueCleanup20261223Evening = { count, at: new Date().toISOString() };
+    saveNow();
+    appendAudit(__dirname, { type: 'requested_paused_queue_cleanup', message: 'Anciennes tâches en pause retirées de la file active sur demande.', details: { count } });
+  }
   recoverPendingJobQueue();
   // Reprendre les albums dont la collecte avait été interrompue.
   for (const record of [...(data.pendingAlbums || [])]) {
