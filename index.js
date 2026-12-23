@@ -43,7 +43,7 @@ const { runProjectTask, isEngineeringRequest } = require('./lib/project-agent');
 const { supportsTelegramMediaGroup, manualPhotoContextMedia, nextAlbumWaitMs, recoverInterruptedPublications, preserveCapturedPublication, interceptedMessagesWereRemoved, pendingAlbumRecord, pendingAlbumRetryDelay, manualAlbumCaptions, remainingAlbumMessages } = require('./lib/manual-publication');
 const { shouldAppendPhotoToGroup } = require('./lib/photo-grouping');
 const { isTelegramMessageAlreadyGone } = require('./lib/telegram-errors');
-const { createTelegramHealthMonitor } = require('./lib/telegram-health');
+const { createTelegramHealthMonitor, classifyTelegramProbeError } = require('./lib/telegram-health');
 const { photoGroupRecoveryAction, photoGroupSendErrorState, photoGroupNeedsReview, isTelegramRateLimitRejection } = require('./lib/photo-group-recovery');
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
@@ -1054,6 +1054,9 @@ function noteError(error, channelId = CHANNEL_ID) {
     message: String(error?.message || error).slice(0, 500)
   };
   const profileId = String(channelId || CHANNEL_ID);
+  // Transport outages and Telegram rate limits must not permanently disable a channel.
+  // Keep the error statistics and let the existing retry/uncertain-send policy decide.
+  if (classifyTelegramProbeError(error).retryable) return;
   const burst = (channelErrorBursts.get(profileId) || 0) + 1;
   channelErrorBursts.set(profileId, burst);
   errorBurst++;
