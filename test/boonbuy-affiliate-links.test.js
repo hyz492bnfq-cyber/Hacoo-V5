@@ -113,3 +113,14 @@ test('ne substitue rien si Universal Link est absent, ambigu ou ne cible pas Wei
     assert.equal(transformBoonbuyPublication(source, entities).text, source);
   }
 });
+
+test('recalcule les hyperliens GramJS ordinaires après nettoyage et changement de longueur', () => {
+  const source = '🔥 Ancienne description\n🔗 Acheter ici';
+  const target = 'Nouvelle description 🛒\n🔗 Acheter ici';
+  const entity = { className: 'MessageEntityTextUrl', offset: source.indexOf('Acheter ici'), length: 11, url: 'https://example.com/produit' };
+  const output = transformBoonbuyEntities(target, [entity], source);
+  assert.equal(output.length, 1);
+  assert.equal(output[0].offset, target.indexOf('Acheter ici'));
+  assert.equal(output[0].url, entity.url);
+  assert.equal(entity.offset, source.indexOf('Acheter ici'));
+});

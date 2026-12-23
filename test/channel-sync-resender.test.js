@@ -148,7 +148,7 @@ test('Resender préserve les hyperliens et la mise en forme dans les légendes f
     { className: 'MessageEntityTextUrl', offset: 6, length: 4, url: 'https://exemple.test/produit' }
   ];
   const secondEntities = [
-    { className: 'MessageEntityTextUrl', offset: 0, length: 6, url: 'https://exemple.test/promo' }
+    { className: 'MessageEntityTextUrl', offset: 0, length: 5, url: 'https://exemple.test/promo' }
   ];
   const client = {
     async getEntity(id) { return { id }; },
@@ -161,6 +161,9 @@ test('Resender préserve les hyperliens et la mise en forme dans les légendes f
   ]);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].caption, 'Titre Lien\nPromo');
+  const parsed = sent[0].parseMode.parse(sent[0].caption);
+  assert.equal(parsed[0], sent[0].caption);
+  assert.deepEqual(parsed[1], sent[0].formattingEntities);
   assert.deepEqual(sent[0].formattingEntities, [
     firstEntities[0],
     firstEntities[1],
@@ -321,7 +324,7 @@ test('Resender publie le modèle converti avec les trois vrais hyperliens, texte
     async getEntity(id) { return { id }; },
     async downloadMedia() { return Buffer.from('ok'); },
     async sendMessage(destination, value) { sent.push({ text: value.message, links: value.formattingEntities }); },
-    async sendFile(destination, value) { sent.push({ text: value.caption, links: value.formattingEntities }); }
+    async sendFile(destination, value) { const [text, links] = value.parseMode.parse(value.caption); sent.push({ text, links }); }
   };
   const transform = (text, maxLength, entities) => transformBoonbuyPublication(text, entities).text;
   await republish(client, '-1002', [{ id: 1, message: source, entities }], transform);
@@ -403,4 +406,32 @@ test('La résolution du canal de destination actualise le cache Telegram si néc
   }, '-10042');
   assert.equal(result.canPublish,true);
   assert.equal(calls,1);
+});
+
+test('Le parseur GramJS reçoit les vrais liens après modification du texte dans un album', async () => {
+  const { Api } = require('telegram');
+  const { _parseMessageText } = require('telegram/client/messageParse');
+  const source = '🔥 Ancien titre\n🔗 Universal Link';
+  const url = 'https://weidian.com/item.html?itemID=7910440235';
+  const entity = new Api.MessageEntityTextUrl({ offset: source.indexOf('Universal Link'), length: 14, url });
+  const sent = [];
+  const client = {
+    async getEntity(id) { return { id }; },
+    async downloadMedia() { return Buffer.from('ok'); },
+    async sendFile(destination, options) {
+      // This is the parser used by GramJS _sendAlbum, not formattingEntities.
+      const [caption, entities] = await _parseMessageText(this, options.caption, options.parseMode);
+      sent.push({ caption, entities });
+    }
+  };
+  await republish(client, '-1002', [
+    { id: 1, message: source, entities: [entity], photo: true },
+    { id: 2, message: '', photo: true }
+  ], text => text.replace('🔥 Ancien titre', 'Nouveau titre long 🛒'));
+  assert.equal(sent.length, 1);
+  const { caption, entities } = sent[0];
+  assert.equal(entities.length, 1);
+  assert.ok(entities[0] instanceof Api.MessageEntityTextUrl);
+  assert.equal(caption.slice(entities[0].offset, entities[0].offset + entities[0].length), 'Universal Link');
+  assert.equal(entities[0].url, url);
 });

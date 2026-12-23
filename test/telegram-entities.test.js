@@ -67,3 +67,17 @@ test('stress: thousands of offsets never split a UTF-16 pair', () => {
     }
   }
 });
+
+test('keeps GramJS entity prototypes and distinguishes repeated labels by line', () => {
+  class MessageEntityTextUrl {
+    constructor(offset, url) { Object.assign(this, {offset, length: 4, url}); }
+  }
+  const source = 'Titre\nA Lien\nB Lien';
+  const target = '🔥 Nouveau titre\nA Lien\nB Lien';
+  const first = new MessageEntityTextUrl(source.indexOf('Lien'), 'https://example.com/a');
+  const second = new MessageEntityTextUrl(source.lastIndexOf('Lien'), 'https://example.com/b');
+  const result = remapTelegramEntities(source, target, [first, second]);
+  assert.equal(result.length, 2);
+  assert.ok(result.every(entity => entity instanceof MessageEntityTextUrl));
+  assert.deepEqual(result.map(e => [e.offset, e.url]), [[target.indexOf('Lien'), first.url], [target.lastIndexOf('Lien'), second.url]]);
+});

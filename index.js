@@ -2986,10 +2986,12 @@ async function publishManualPublication(item) {
     item.formattedAt = new Date().toISOString();
     const first = item.messages?.[0];
     if (first) {
-      if (first.text !== undefined || (!first.caption && !first.photo && !first.video && !first.document)) first.text = finalText;
-      else first.caption = finalText;
-      delete first.entities;
-      delete first.caption_entities;
+      const entities = publicationEntities(finalText, first.entities || first.caption_entities || [], publicationSettings, msgText(first));
+      if (first.text !== undefined || (!first.caption && !first.photo && !first.video && !first.document)) {
+        first.text = finalText; first.entities = entities;
+      } else {
+        first.caption = finalText; first.caption_entities = entities;
+      }
     }
   }
   item.status = 'publishing';
@@ -3017,7 +3019,7 @@ async function publishManualPublication(item) {
           entry.caption = caption;
           const sourceEntities = contextMedia || item.edited
             ? (index === 0 ? captionEntities : undefined)
-            : (index === 0 && captions[0] === String(m.caption || '') && albumMessages.slice(1).every(message => !String(message.caption || '').trim()) ? (m.caption_entities || undefined) : undefined);
+            : (index === 0 ? albumMessages.flatMap(message => remapTelegramEntities(msgText(message), caption, message.caption_entities || message.entities || [])) : undefined);
           const safeEntities = sanitizeTelegramEntities(caption, sourceEntities);
           if (safeEntities.length) entry.caption_entities = safeEntities;
         }
@@ -3467,7 +3469,12 @@ async function publishChannelSyncQueueItem(item) {
       saveNow();
       throw new Error(item.lastError);
     }
-    if (item.edited && messages[0]) { messages[0].message = String(item.text || ''); messages[0].entities = []; }
+    if (item.edited && messages[0]) {
+      const captionSource = messages.find(message => message.message) || messages[0];
+      const nextText = String(item.text || '');
+      captionSource.entities = remapTelegramEntities(captionSource.message || '', nextText, captionSource.entities || []);
+      captionSource.message = nextText;
+    }
     const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
     await republishResender(client, item.destinationChatId, messages, transformText);
     item.status = 'sent'; item.sentAt = new Date().toISOString(); item.lastError = null;
@@ -4857,11 +4864,12 @@ app.put('/api/manual-publications/:id', (req, res) => {
     // Met à jour le texte/caption sur le premier message tout en gardant le payload média.
     const first = item.messages?.[0];
     if (first) {
-      if (first.text !== undefined || (!first.caption && !first.photo && !first.video && !first.document)) first.text = nextText;
-      else first.caption = nextText;
-      // Les offsets d'entités peuvent devenir invalides après édition du texte.
-      delete first.entities;
-      delete first.caption_entities;
+      const entities = remapTelegramEntities(msgText(first), nextText, first.entities || first.caption_entities || []);
+      if (first.text !== undefined || (!first.caption && !first.photo && !first.video && !first.document)) {
+        first.text = nextText; first.entities = entities;
+      } else {
+        first.caption = nextText; first.caption_entities = entities;
+      }
     }
   }
   item.updatedAt = new Date().toISOString();
