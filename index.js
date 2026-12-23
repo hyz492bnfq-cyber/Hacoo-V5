@@ -1712,7 +1712,7 @@ function persistJob(messages, existingId = null) {
   if (!job) {
     job = { id, messages: clone(messages), createdAt: Date.now(), updatedAt: Date.now(), attempts: 0, status: 'queued', stage: 'queued' };
     data.pendingJobs.push(job);
-    data.pendingJobs = data.pendingJobs.slice(-2000);
+    // Never silently discard pending jobs; reconciliation archives terminal failures.
     saveNow();
   }
   job.updatedAt = Date.now();
@@ -1846,7 +1846,11 @@ async function processMessages(ctx, messages, options = {}) {
   if (!trustedPhotoGroup) {
     const batches = splitPublicationBatches(messages);
     if (batches.length > 1) {
-      for (const batch of batches) await processMessages(ctx, batch);
+      // Preflight every channel before processing any batch to avoid partial completion on pause.
+      if (batches.some(batch => !canRunPendingJob({ messages: batch }))) return 'deferred';
+      for (const batch of batches) {
+        if (await processMessages(ctx, batch) === 'deferred') return 'deferred';
+      }
       return;
     }
   }
