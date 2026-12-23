@@ -1610,7 +1610,7 @@ function buildAlerts(){
  if(!tgOk())out.push({lvl:'warn',t:'Telegram ne répond plus',p:'Aucune réponse récente de Telegram. Les tâches sont conservées. Si ça dure, vérifie les logs FadeHost.',acts:[{k:'refresh',l:'Actualiser'}]});
  if(r.uncertainAlbumSend)out.push({lvl:'bad',t:'Album à vérifier à la main',p:'L’envoi d’un album est incertain. Ouvre le canal Telegram, regarde ce qui est publié, puis choisis. Le bot ne renverra rien tout seul.',acts:[{k:'albumSent',l:'Tout l’album est publié'},{k:'albumNotSent',l:'Le morceau n’est pas publié',cls:'ghost'}]});
  if(Number(r.failedJobs)>0)out.push({lvl:'warn',t:`${r.failedJobs} tâche(s) à archiver`,p:'La prochaine reprise isolera ces échecs sans renvoyer les publications.',acts:[{k:'retry',l:'Relancer la file'}]});
- if(Number(r.archivedJobs)>0){const last=(r.queueReviewDetails||[])[0];out.push({lvl:'info',t:`${r.archivedJobs} tâche(s) archivée(s), hors de la file active`,p:'Originaux conservés. Aucun renvoi automatique.'+(last?.error?' Dernière erreur : '+last.error:''),acts:[]});}
+ // Archived jobs are retained for deduplication but do not clutter active alerts.
  if(Number(r.pendingJobs)>0||Number(r.pendingAlbums)>0){
   const old=Number(r.oldestPendingAgeSeconds||0);
   out.push({lvl:old>900?'warn':'info',t:`${r.pendingJobs||0} tâche(s) en attente${r.pendingAlbums?` · ${r.pendingAlbums} album(s)`:''}`,p:old>900?`La plus ancienne attend depuis ${Math.floor(old/60)} min : elle semble bloquée.`:Number(r.pausedJobs)>0?`${r.pausedJobs} tâche(s) en pause : réactive le canal ou le bot pour les traiter.`:'Le bot les traite. Relance seulement si ça stagne.',acts:[{k:'retry',l:'Relancer la file'}]});
