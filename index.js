@@ -43,6 +43,7 @@ const { runProjectTask, isEngineeringRequest } = require('./lib/project-agent');
 const { supportsTelegramMediaGroup, manualPhotoContextMedia, nextAlbumWaitMs, recoverInterruptedPublications, preserveCapturedPublication, interceptedMessagesWereRemoved, pendingAlbumRecord, pendingAlbumRetryDelay, manualAlbumCaptions, remainingAlbumMessages } = require('./lib/manual-publication');
 const { shouldAppendPhotoToGroup } = require('./lib/photo-grouping');
 const { isTelegramMessageAlreadyGone } = require('./lib/telegram-errors');
+const { createTelegramHealthMonitor } = require('./lib/telegram-health');
 const { photoGroupRecoveryAction, photoGroupSendErrorState, photoGroupNeedsReview, isTelegramRateLimitRejection } = require('./lib/photo-group-recovery');
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
@@ -481,7 +482,8 @@ let errorBurst = 0;
 const channelErrorBursts = new Map();
 let lastHealthCheck = null;
 let healthCheckRunning = false;
-let lastHealthAlertAt = 0;
+let nextHealthCheckAt = 0;
+const telegramHealthMonitor = createTelegramHealthMonitor(signal => bot.api.getMe(signal), { shouldStop: () => shuttingDown });
 let lastStaleQueueAlertAt = 0;
 let shuttingDown = false;
 
@@ -1027,11 +1029,13 @@ function makeCaptionPayload(message) {
   };
 }
 
-async function notifyAdmin(text) {
+async function notifyAdmin(text, signal) {
   try {
     await bot.api.sendMessage(
       ADMIN_ID,
-      `⚠️ M2 HACOO BOT\n${text}`
+      `⚠️ M2 HACOO BOT\n${text}`,
+      undefined,
+      signal
     );
     return true;
   } catch (error) {
@@ -5677,15 +5681,36 @@ setInterval(() => {
   try { recoverPendingJobQueue(); } catch (error) { noteError(error); }
 }, 30 * 1000).unref();
 
-// Surveillance périodique : une panne temporaire déclenche une alerte limitée en fréquence.
+// Surveillance périodique : retenter uniquement la sonde en lecture seule.
+// En cas de panne, vérifier plus souvent sans multiplier les alertes.
 setInterval(async () => {
-  if (healthCheckRunning || shuttingDown) return;
+  if (healthCheckRunning || shuttingDown || Date.now() < nextHealthCheckAt) return;
   healthCheckRunning = true;
   try {
-    await bot.api.getMe();
-    lastTelegramOk = new Date().toISOString();
-    lastHealthCheck = lastTelegramOk;
+    const result = await telegramHealthMonitor.check();
+    if (result.skipped || shuttingDown) return;
+    lastHealthCheck = new Date().toISOString();
+    nextHealthCheckAt = Date.now() + result.nextDelayMs;
+    if (!result.ok) {
+      console.error('Contrôle de santé Telegram en échec :', result.reason, '—', result.attempts, 'tentative(s)');
+      if (result.notification) await notifyAdmin(result.notification, AbortSignal.timeout(10000));
+      return;
+    }
+
+    lastTelegramOk = lastHealthCheck;
     errorBurst = 0;
+    if (result.recovered) {
+      console.log('Contrôle de santé : connexion Telegram rétablie.');
+      // La récupération existante respecte les pauses, les verrous et les
+      // tâches archivées. Ne pas relancer ici les journaux d'albums incertains.
+      try { recoverPendingJobQueue(); } catch (error) {
+        console.error('Reprise de la file après reconnexion impossible :', error?.message || error);
+      }
+      await notifyAdmin(result.notification, AbortSignal.timeout(10000));
+    } else if (result.attempts > 1) {
+      console.log('Contrôle de santé Telegram réussi après', result.attempts, 'tentatives.');
+    }
+
     const metrics = pendingQueueMetrics();
     if (metrics.stale && Date.now() - lastStaleQueueAlertAt > 10 * 60 * 1000) {
       lastStaleQueueAlertAt = Date.now();
@@ -5697,16 +5722,12 @@ setInterval(async () => {
       if (photoGroupNeedsReview(record, activePhotoGroupFlushIds)) await notifyUncertainPhotoGroup(record);
     }
   } catch (error) {
-    lastHealthCheck = new Date().toISOString();
-    console.error('Contrôle de santé Telegram en échec :', error?.message || error);
-    if (Date.now() - lastHealthAlertAt > 10 * 60 * 1000) {
-      lastHealthAlertAt = Date.now();
-      await notifyAdmin(`Le contrôle périodique Telegram a échoué. Les tâches en attente sont conservées. Erreur : ${String(error?.message || error).slice(0, 250)}`);
-    }
+    // Une erreur de surveillance de la file n'est pas une panne de getMe.
+    console.error('Erreur interne du contrôle périodique :', error?.name || 'Error');
   } finally {
     healthCheckRunning = false;
   }
-}, 5 * 60 * 1000).unref();
+}, 30 * 1000).unref();
 
 process.on('unhandledRejection', reason => {
   noteError(reason instanceof Error ? reason : new Error(String(reason)));

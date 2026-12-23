@@ -12,7 +12,7 @@
 2. Transfère le contenu du dossier du projet dans le répertoire applicatif FadeHost. Il doit y avoir `index.js`, `dashboard.html`, `package.json`, le dossier `lib/` et le dossier `test/` à la racine de l’application.
 3. **Ne remplace pas le `data.json` V5** et conserve les sauvegardes. Le fichier de données sera chargé puis normalisé par le code V6.
 4. Conserve les variables déjà configurées : `BOT_TOKEN`, `ADMIN_ID`, `CHANNEL_ID`, `DASHBOARD_PASSWORD` et les clés API. Les fournisseurs non configurés restent facultatifs.
-5. Dans FadeHost, utilise Node.js 20 ou plus récent et définis la commande de démarrage `npm start`.
+5. Dans FadeHost, utilise Node.js 20.19.0 au minimum (Node.js 22.12+ ou une LTS plus récente recommandée) et définis la commande de démarrage `npm start`.
 6. Dans la console si disponible, exécute dans cet ordre :
 
 ```bash
