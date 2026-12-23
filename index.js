@@ -27,7 +27,7 @@ const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
 const { transformBoonbuyPublication, transformBoonbuyEntities, isBoonbuyTemplate } = require('./lib/boonbuy-affiliate-links');
 const { remapTelegramEntities, sanitizeTelegramEntities } = require('./lib/telegram-entities');
-const { createSchedule, createSchedules, listSchedules, listScheduleReviews, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
+const { createSchedule, createSchedules, listSchedules, listScheduleReviews, cancelSchedule, processDueSchedules, recoverSendingSchedules, dismissRequestedScheduleReviews } = require('./lib/publication-scheduler');
 const { remember: rememberMemory, list: listMemory } = require('./lib/semantic-memory');
 const { inspectCandidate, stageCandidate } = require('./lib/deployment-manager');
 const { deployCandidate, rollbackDeployment, githubConfig } = require('./lib/fadehost-deployer');
@@ -5538,6 +5538,14 @@ const httpServer = app.listen(PORT, () => {
 });
 
 (async () => {
+  // Exécuter avant la récupération pour ne pas inclure les envois interrompus
+  // au redémarrage dans le lot des 35 anciennes vérifications.
+  try {
+    const cleanup = dismissRequestedScheduleReviews(__dirname);
+    if (cleanup.status !== 'already-handled') console.log('Annulation ponctuelle des vérifications :', cleanup.status, cleanup.count);
+  } catch (error) {
+    console.error('Annulation ponctuelle des vérifications impossible :', error?.message || error);
+  }
   const uncertainSchedules = recoverSendingSchedules(__dirname);
   const uncertainManualPublications = recoverManualPublications();
   if (uncertainSchedules) appendAudit(__dirname, { type: 'schedule_recovery', message: 'Des publications en cours avant arrêt sont passées en vérification manuelle.', details: { count: uncertainSchedules } });

@@ -53,3 +53,49 @@ test('review includes old blocked and uncertain records without dispatching them
  assert.equal(attempts,0);
  assert.equal(fs.readFileSync(file,'utf8'),original);
 });
+
+
+const { dismissRequestedScheduleReviews } = require('../lib/publication-scheduler');
+function cleanupFixture(t, extra = [], count = 35) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hacoo-cleanup-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'workspace'); fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'scheduled-publications.json');
+  const review = Array.from({ length: count }, (_, i) => ({
+    id: 'review-' + i, status: i % 2 ? 'blocked' : 'uncertain',
+    createdAt: '2026-12-22T12:00:00Z', scheduledAt: '2026-12-22T13:00:00Z',
+    text: 'Original ' + i, sentMessageIds: i % 2 ? [] : [7], lastError: 'motif'
+  }));
+  const rows = [...review, ...extra];
+  fs.writeFileSync(file, JSON.stringify(rows));
+  return { root, file, rows, read: () => JSON.parse(fs.readFileSync(file, 'utf8')) };
+}
+test('annule exactement les 35 anciennes vérifications et conserve les données et le reste de la file', t => {
+  const extra = ['scheduled', 'sending', 'sent', 'cancelled'].map(status => ({ id: status, status, text: status }));
+  const f = cleanupFixture(t, extra);
+  assert.equal(dismissRequestedScheduleReviews(f.root).status, 'cancelled');
+  assert.equal(listScheduleReviews(f.root).length, 0);
+  const after = f.read();
+  for (let i = 0; i < 35; i++) {
+    assert.equal(after[i].status, 'cancelled');
+    assert.equal(after[i].previousReviewStatus, f.rows[i].status);
+    assert.equal(after[i].text, f.rows[i].text);
+    assert.deepEqual(after[i].sentMessageIds, f.rows[i].sentMessageIds);
+    assert.equal(after[i].lastError, f.rows[i].lastError);
+  }
+  assert.deepEqual(after.slice(35), extra);
+  fs.writeFileSync(f.file, JSON.stringify(f.rows));
+  assert.equal(dismissRequestedScheduleReviews(f.root).status, 'already-handled');
+  assert.deepEqual(f.read(), f.rows);
+});
+test('ne modifie rien si le nombre de vérifications a changé', t => {
+  const f = cleanupFixture(t, [], 34);
+  assert.equal(dismissRequestedScheduleReviews(f.root).status, 'skipped');
+  assert.deepEqual(f.read(), f.rows);
+  assert.equal(dismissRequestedScheduleReviews(f.root).status, 'already-handled');
+});
+test('ne modifie rien si un des 35 dossiers est postérieur à la demande', t => {
+  const f = cleanupFixture(t, [{ id: 'new', status: 'uncertain', createdAt: '2026-12-24T00:00:00Z' }], 34);
+  assert.equal(dismissRequestedScheduleReviews(f.root).status, 'skipped');
+  assert.deepEqual(f.read(), f.rows);
+});
