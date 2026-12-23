@@ -306,3 +306,32 @@ test('Resender applique les modes indépendamment et prend en compte une nouvell
   assert.equal(watcher.getStats()['hacoo-base'].detectedPosts, 1);
   assert.equal(watcher.getStats()['boonbuy-new'].detectedPosts, 1);
 });
+
+
+test('Resender publie le modèle converti avec les trois vrais hyperliens, texte et album', async () => {
+  const { transformBoonbuyPublication, BOONBUY_CTA, LOVEGO_BUY_CTA, LOVEGO_BUY_REGISTER_URL } = require('../lib/boonbuy-affiliate-links');
+  const source = '💯 BEST SPREADSHEET 💯\n🔗 Boonbuy Link\n🔗 Universal Link\n\n' + BOONBUY_CTA;
+  const weidian = 'https://weidian.com/item.html?itemID=7910440235';
+  const entities = [
+    { className: 'MessageEntityTextUrl', offset: source.indexOf('Boonbuy Link'), length: 'Boonbuy Link'.length, url: 'https://boonbuy.com/product?id=123' },
+    { className: 'MessageEntityTextUrl', offset: source.indexOf('Universal Link'), length: 'Universal Link'.length, url: weidian }
+  ];
+  const sent = [];
+  const client = {
+    async getEntity(id) { return { id }; },
+    async downloadMedia() { return Buffer.from('ok'); },
+    async sendMessage(destination, value) { sent.push({ text: value.message, links: value.formattingEntities }); },
+    async sendFile(destination, value) { sent.push({ text: value.caption, links: value.formattingEntities }); }
+  };
+  const transform = (text, maxLength, entities) => transformBoonbuyPublication(text, entities).text;
+  await republish(client, '-1002', [{ id: 1, message: source, entities }], transform);
+  await republish(client, '-1002', [{ id: 2, message: source, entities, photo: true }, { id: 3, message: '', photo: true }], transform);
+  for (const post of sent) {
+    assert.equal(post.text, source.replace('Boonbuy Link', 'Lovegobuy').replace(BOONBUY_CTA, LOVEGO_BUY_CTA));
+    assert.deepEqual(post.links.map(e => [post.text.slice(e.offset, e.offset + e.length), e.url]), [
+      ['Lovegobuy', 'https://www.lovegobuy.com/product?shop_type=weidian&id=7910440235&invite_code=U652I0'],
+      ['Universal Link', weidian],
+      [LOVEGO_BUY_CTA, LOVEGO_BUY_REGISTER_URL]
+    ]);
+  }
+});

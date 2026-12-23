@@ -25,7 +25,7 @@ const { isPromoPlaceholderLine, isExistingPromoLine, hasExistingPromoLine, getPr
 const { productLinks, replaceProductLink } = require('./lib/manual-link');
 const hacooPromoLinks = require('./lib/hacoo-promo-link');
 const hacooAutoAppend = require('./lib/hacoo-auto-append');
-const { transformBoonbuyPublication, transformBoonbuyEntities } = require('./lib/boonbuy-affiliate-links');
+const { transformBoonbuyPublication, transformBoonbuyEntities, isBoonbuyTemplate } = require('./lib/boonbuy-affiliate-links');
 const { remapTelegramEntities, sanitizeTelegramEntities } = require('./lib/telegram-entities');
 const { createSchedule, createSchedules, listSchedules, listScheduleReviews, cancelSchedule, processDueSchedules, recoverSendingSchedules } = require('./lib/publication-scheduler');
 const { remember: rememberMemory, list: listMemory } = require('./lib/semantic-memory');
@@ -995,7 +995,7 @@ function publicationFooterEntities(text, settings = data){
 
 function publicationEntities(text, sourceEntities = [], settings = data, sourceText = text) {
  const value = String(text || '');
- const entities = transformBoonbuyEntities(value, remapTelegramEntities(sourceText, value, sourceEntities));
+ const entities = transformBoonbuyEntities(value, remapTelegramEntities(sourceText, value, sourceEntities), sourceText, sourceEntities);
  for (const entity of publicationFooterEntities(value, settings)) {
   if (!entities.some(existing => existing?.type === entity.type && Number(existing.offset) === entity.offset && Number(existing.length) === entity.length)) entities.push(entity);
  }
@@ -2055,7 +2055,7 @@ async function processMessages(ctx, messages, options = {}) {
     settings.cleanEmojis ||
     sourceSettings.formatEnabled ||
     sourceSettings.formatFooterEnabled ||
-    messages.some(message => msgText(message).includes('=SASHIMI') || /boonbuy\.com/iu.test(msgText(message)) || (message.entities || message.caption_entities || []).some(entity => entity?.type === 'text_link' && (/boonbuy\.com/iu.test(String(entity.url || '')) || String(entity.url || '').includes('=SASHIMI')))) ||
+    messages.some(message => isBoonbuyTemplate(msgText(message)) || msgText(message).includes('=SASHIMI') || /boonbuy\.com/iu.test(msgText(message)) || (message.entities || message.caption_entities || []).some(entity => entity?.type === 'text_link' && (/boonbuy\.com/iu.test(String(entity.url || '')) || String(entity.url || '').includes('=SASHIMI')))) ||
     (Array.isArray(settings.textReplacements) && settings.textReplacements.some(rule => rule?.enabled !== false && typeof rule?.find === 'string' && rule.find.length > 0))
   ) {
     for (const message of messages) {
@@ -2403,14 +2403,18 @@ async function regroupPhotos(group) {
   );
 
   const captionSettings = channelFormatSettingsFor(captionMessage.chat?.id);
-  const allSourceEntities = sourceMessages.flatMap(message => message.caption_entities || message.entities || []);
+  const allSourceEntities = sourceMessages.flatMap(message => remapTelegramEntities(
+     msgText(message), caption, message.caption_entities || message.entities || []
+   ));
   const finalCaption = transformPublicationText(caption, 1024, allSourceEntities, { ...data, ...captionSettings });
   // Chaque photo peut porter une légende : ses offsets sont relatifs à son texte,
   // jamais à la légende consolidée. Repositionner avant de générer les liens.
   const remappedEntities = sourceMessages.flatMap(message => remapTelegramEntities(
     msgText(message), finalCaption, message.caption_entities || message.entities || []
   ));
-  const entities = publicationEntities(finalCaption, remappedEntities, captionSettings, finalCaption);
+  const entities = isBoonbuyTemplate(caption)
+    ? publicationEntities(finalCaption, allSourceEntities, captionSettings, caption)
+    : publicationEntities(finalCaption, remappedEntities, captionSettings, finalCaption);
 
   const media = items.map(message => ({
     type: 'photo',
