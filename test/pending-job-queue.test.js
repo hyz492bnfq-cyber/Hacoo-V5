@@ -46,3 +46,23 @@ test('un échec ancien ne masque pas un vrai blocage actif',()=>{
   assert.equal(queueMetrics(data,{activeIds,now}).active,1);
   assert.equal(queueMetrics(data,{activeIds,now}).stale,true);
 });
+
+
+const { dismissRequestedPausedJobs } = require('../lib/pending-job-queue');
+test('archive seulement les quatre anciennes tâches en pause demandées par l’administrateur',()=>{
+  const oldJobs=Array.from({length:4},(_,i)=>job('paused'+i,'queued','paused'));
+  const newer=job('newer','queued','paused',{createdAt:Date.parse('2026-12-23T13:31:00Z')});
+  const data={pendingJobs:[...oldJobs,newer],botPaused:true};
+  assert.equal(dismissRequestedPausedJobs(data,{canRun:()=>false,now}).status,'archived');
+  assert.deepEqual(data.pendingJobs,[newer]);
+  assert.deepEqual(data.pendingJobReviews.map(x=>x.job),oldJobs);
+  assert.equal(data.botPaused,true);
+  assert.equal(dismissRequestedPausedJobs(data,{canRun:()=>false,now}).status,'already-handled');
+});
+test('ne retire aucune tâche lorsque le lot a changé ou un traitement est actif',()=>{
+  for (const config of [{count:3,activeIds:new Set()},{count:4,activeIds:new Set(['p0'])}]) {
+    const data={pendingJobs:Array.from({length:config.count},(_,i)=>job('p'+i,'queued','paused'))};
+    assert.equal(dismissRequestedPausedJobs(data,{canRun:()=>false,activeIds:config.activeIds,now}).status,'skipped');
+    assert.equal(data.pendingJobs.length,config.count);
+  }
+});

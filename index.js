@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const { activeProviders, testProvider, testConfiguredProviders } = require('./lib/provider-manager');
 const { labStatus, createProposal, generateCandidate, listCandidates } = require('./lib/self-development-lab');
 const { appendAudit } = require('./lib/audit-log');
-const { QUEUE_POLICY_VERSION, MAX_ATTEMPTS, archivePendingJob, archivedJobId, reconcilePendingJobs, queueMetrics } = require('./lib/pending-job-queue');
+const { QUEUE_POLICY_VERSION, MAX_ATTEMPTS, archivePendingJob, archivedJobId, reconcilePendingJobs, queueMetrics, dismissRequestedPausedJobs } = require('./lib/pending-job-queue');
 const { autonomyStatus, runAutonomyCycle } = require('./lib/autonomy-engine');
 const { readControl, updateControl, readAudit } = require('./lib/autonomy-control');
 const { supervisorStatus, runSupervisorCycle } = require('./lib/autonomous-supervisor');
@@ -192,6 +192,7 @@ const DEFAULTS = {
   albumSeen: [],
   pendingJobs: [],
   pendingJobReviews: [],
+  pausedQueueDismissal20261223: null,
   pendingQueueRecovery20261223: null,
   pendingAlbums: [],
   completedAlbums: [],
@@ -2776,6 +2777,12 @@ async function finalizePendingAlbum(groupId, album) {
 
 function restorePersistentWork() {
   restoreOwnMessageIds();
+  const dismissal = dismissRequestedPausedJobs(data, { activeIds: activeJobIds, canRun: canRunPendingJob });
+  if (dismissal.status !== 'already-handled') {
+    saveNow();
+    appendAudit(__dirname, { type: 'requested_paused_queue_dismissal', message: 'Traitement ponctuel des quatre tâches en pause demandé par l’administrateur.', details: dismissal });
+    console.log('Annulation demandée des tâches en pause :', dismissal.status, dismissal.count);
+  }
   // Réparer les états persistés avant de reprendre les albums. Les tâches
   // déjà engagées lors d'un arrêt sont archivées, pas rejouées à l'aveugle.
   recoverPendingJobQueue();
@@ -5171,6 +5178,7 @@ app.get('/api/state', (req, res) => {
       albumSeen: undefined,
       pendingJobs: undefined,
       pendingJobReviews: undefined,
+      pausedQueueDismissal20261223: undefined,
       pendingQueueRecovery20261223: undefined,
       pendingAlbums: undefined,
       pendingPhotoGroup: undefined,
