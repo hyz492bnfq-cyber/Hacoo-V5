@@ -29,14 +29,18 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - name: Install dependencies
+        id: install
         run: npm ci --no-audit --no-fund
       - name: Audit dependencies
         run: npm audit --audit-level=high
       - name: Validate configuration and required files
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run check:config
       - name: Check server, modules, scripts and dashboard syntax
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run check
       - name: Run test suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm test
       - name: Fail closed if the legacy auto-deploy switch is enabled
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FADEHOST_AUTODEPLOY == 'true'

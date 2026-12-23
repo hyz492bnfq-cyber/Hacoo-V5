@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const { activeProviders, testProvider, testConfiguredProviders } = require('./lib/provider-manager');
 const { labStatus, createProposal, generateCandidate, listCandidates } = require('./lib/self-development-lab');
 const { appendAudit } = require('./lib/audit-log');
-const { prepareRequestedQueueRecovery, archiveRequestedRetryFailure } = require('./lib/requested-queue-recovery');
+const { QUEUE_POLICY_VERSION, MAX_ATTEMPTS, archivePendingJob, archivedJobId, reconcilePendingJobs, queueMetrics } = require('./lib/pending-job-queue');
 const { autonomyStatus, runAutonomyCycle } = require('./lib/autonomy-engine');
 const { readControl, updateControl, readAudit } = require('./lib/autonomy-control');
 const { supervisorStatus, runSupervisorCycle } = require('./lib/autonomous-supervisor');
@@ -191,6 +191,7 @@ const DEFAULTS = {
   textSeen: [],
   albumSeen: [],
   pendingJobs: [],
+  pendingJobReviews: [],
   pendingQueueRecovery20261223: null,
   pendingAlbums: [],
   completedAlbums: [],
@@ -268,7 +269,7 @@ function normalizeData(saved) {
   for (const key of [
     'bannedWords', 'blockedPhrases', 'blockedDomains', 'allowedDomains', 'textReplacements',
     'history', 'duplicateHistory', 'deletions',
-    'imageHashes', 'textSeen', 'albumSeen', 'pendingJobs', 'pendingAlbums', 'completedAlbums', 'pendingPhotoGroups',
+    'imageHashes', 'textSeen', 'albumSeen', 'pendingJobs', 'pendingJobReviews', 'pendingAlbums', 'completedAlbums', 'pendingPhotoGroups',
     'processedMessageIds', 'ownMessageIds', 'aiEvents', 'manualPublications', 'manualPublicationHistory', 'manualPublicationTrash', 'manualPublicationScheduled',
     'channelSyncQueue', 'channelSyncHistory', 'channelSyncSeen', 'channelSyncPendingAlbums', 'channelSyncConnections', 'channelSyncChats', 'channelSyncImports', 'channelSyncImportSeen', 'affiliateOrders', 'affiliateOrderEvents', 'affiliateForecastSnapshots'
   ]) {
@@ -430,7 +431,7 @@ function trimHistory() {
 
 trimHistory();
 
-const bot = new Bot(TOKEN);
+const bot = new Bot(TOKEN, { client: { timeoutSeconds: 90 } });
 const app = express();
 
 app.disable('x-powered-by');
@@ -2555,6 +2556,7 @@ let processingQueue = Promise.resolve();
 const activeJobIds = new Set();
 function enqueueProcessMessages(ctx, messages, existingJobId = null) {
   if (!messages?.length) return Promise.resolve();
+  if (archivedJobId(data, existingJobId || jobKey(messages))) return Promise.resolve();
   const alreadyDone = messages.every(isMessageProcessed);
   if (alreadyDone) {
     if (existingJobId) {
@@ -2577,7 +2579,7 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
     job.startedAt = Date.now();
     job.updatedAt = Date.now();
     saveNow();
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    for (let attempt = Math.min(MAX_ATTEMPTS, Number(job.attempts || 0) + 1); attempt <= MAX_ATTEMPTS; attempt++) {
       try {
         job.stage = 'moderating_and_deduplicating';
         job.updatedAt = Date.now();
@@ -2599,7 +2601,7 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
         job.updatedAt = Date.now();
         noteError(error, job.messages?.[0]?.chat?.id || CHANNEL_ID);
         const retryable = isRetryableJobError(error);
-        if (!retryable || attempt === 4) {
+        if (!retryable || attempt === MAX_ATTEMPTS) {
           job.status = 'failed';
           job.stage = 'manual_review';
           job.failedAt = Date.now();
@@ -2615,12 +2617,10 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
     }
     recordHistory({ action: 'failed', reason: 'Tâche conservée pour vérification manuelle', messageId: job.messages[0]?.message_id, text: msgText(job.messages[0] || {}).slice(0, 300), error: String(lastError?.message || lastError || 'Erreur inconnue').slice(0, 400) });
     saveNow();
-    if (archiveRequestedRetryFailure(data, job.id)) {
-      saveNow();
-      appendAudit(__dirname, { type: 'requested_pending_job_archived', message: 'Tâche ancienne archivée après échec de la reprise demandée.', details: { id: job.id } });
-      return;
-    }
-    notifyAdmin(`Une publication reste en attente pour vérification manuelle. Elle n'est pas supprimée de la file. ID tâche : ${job.id}. Erreur : ${String(lastError?.message || lastError).slice(0, 250)}`);
+    archivePendingJob(data, job, 'Échec définitif du traitement ; aucun renvoi automatique');
+    saveNow();
+    appendAudit(__dirname, { type: 'pending_job_archived', message: 'Tâche en échec retirée de la file active et conservée pour vérification.', details: { id: job.id } });
+    notifyAdmin(`Une tâche en échec a été archivée pour vérification manuelle. La file continue. ID tâche : ${job.id}. Erreur : ${String(lastError?.message || lastError).slice(0, 250)}`).catch(() => {});
   });
   processingQueue = task.catch(() => {});
   inflight.add(task);
@@ -2628,15 +2628,35 @@ function enqueueProcessMessages(ctx, messages, existingJobId = null) {
   return task;
 }
 
-function resumeDeferredJobs() {
-  if (data.botPaused || shuttingDown) return;
-  for (const job of [...(data.pendingJobs || [])]) {
-    if (!Array.isArray(job.messages) || !job.messages.length) continue;
-    if (job.status === 'failed' || job.stage === 'manual_review') continue;
-    if (job.stage === 'paused' || job.status === 'queued' || job.status === 'retry_wait') {
-      enqueueProcessMessages({ api: bot.api }, job.messages, job.id);
-    }
+function canRunPendingJob(job) {
+  if (data.botPaused || shuttingDown) return false;
+  const settings = channelProfileSettingsFor(job?.messages?.[0]?.chat?.id);
+  return settings.enabled !== false && !settings.botPaused;
+}
+
+function recoverPendingJobQueue() {
+  const result = reconcilePendingJobs(data, { activeIds: activeJobIds, canRun: canRunPendingJob });
+  if (result.archived.length) {
+    saveNow();
+    appendAudit(__dirname, { type: 'pending_queue_recovered', message: 'Tâches non relançables archivées sans renvoi.', details: { count: result.archived.length, jobs: result.archived } });
+    console.log('File :', result.archived.length, 'tâche(s) archivée(s),', result.ready.length, 'prête(s).');
   }
+  let queued = 0;
+  for (const job of result.ready) {
+    enqueueProcessMessages({ api: bot.api }, job.messages, job.id);
+    queued++;
+  }
+  return { queued, archived: result.archived.length };
+}
+
+function pendingQueueMetrics() {
+  return queueMetrics(data, { activeIds: activeJobIds, canRun: canRunPendingJob });
+}
+
+function resumeDeferredJobs() {
+  if (shuttingDown) return;
+  const queueResult = recoverPendingJobQueue();
+  if (data.botPaused) return queueResult;
 
   const currentGroupId = Number(photoGroup?.sourceAnchorId || photoGroup?.anchor?.message_id);
   for (const record of [...(data.pendingPhotoGroups || [])]) {
@@ -2663,6 +2683,7 @@ function resumeDeferredJobs() {
     };
     flushPhotoGroup(restored);
   }
+  return queueResult;
 }
 
 function persistPendingAlbum(album) {
@@ -2755,28 +2776,9 @@ async function finalizePendingAlbum(groupId, album) {
 
 function restorePersistentWork() {
   restoreOwnMessageIds();
-  // Annulation/reprise ponctuelle demandée par l'administrateur. L'archive
-  // et la file sont persistées ensemble avant de reprendre le travail.
-  const beforeQueue = data.pendingJobs;
-  const beforeRecovery = data.pendingQueueRecovery20261223;
-  try {
-    const recovery = prepareRequestedQueueRecovery(data);
-    if (recovery.status !== 'already-handled') {
-      saveNow();
-      try { appendAudit(__dirname, { type: 'requested_pending_queue_recovery', message: 'Traitement ponctuel des quatre anciennes tâches.', details: recovery }); } catch (error) { console.error('Journal de reprise indisponible :', error?.message || error); }
-      console.log('Reprise ponctuelle de la file :', recovery.status, 'à relancer :', recovery.retry, 'archivées :', recovery.archived);
-    }
-  } catch (error) {
-    data.pendingJobs = beforeQueue;
-    data.pendingQueueRecovery20261223 = beforeRecovery;
-    console.error('Reprise ponctuelle non appliquée :', error?.message || error);
-  }
-  // Rejouer d'abord les tâches déjà assemblées avant de collecter de nouveaux messages.
-  for (const job of [...(data.pendingJobs || [])]) {
-    if (Array.isArray(job.messages) && job.messages.length && job.status !== 'failed' && job.stage !== 'manual_review') {
-      enqueueProcessMessages({ api: bot.api }, job.messages, job.id);
-    }
-  }
+  // Réparer les états persistés avant de reprendre les albums. Les tâches
+  // déjà engagées lors d'un arrêt sont archivées, pas rejouées à l'aveugle.
+  recoverPendingJobQueue();
   // Reprendre les albums dont la collecte avait été interrompue.
   for (const record of [...(data.pendingAlbums || [])]) {
     if (!record?.groupId || !Array.isArray(record.messages) || !record.messages.length) continue;
@@ -3748,22 +3750,20 @@ app.get('/health/ready', (_req, res) => {
 
 app.get('/health', (_req, res) => {
   const ok = !shuttingDown;
-  const pendingJobs = Array.isArray(data.pendingJobs) ? data.pendingJobs : [];
-  const oldestPendingAt = pendingJobs.reduce((oldest, job) => {
-    const stamp = timestampValue(job.createdAt);
-    return stamp > 0 && (!oldest || stamp < oldest) ? stamp : oldest;
-  }, 0);
-  const queueStale = Boolean(oldestPendingAt && Date.now() - oldestPendingAt > 15 * 60 * 1000);
+  const metrics = pendingQueueMetrics();
   res.status(ok ? 200 : 503).json({
     ok,
     uptime: Math.floor(process.uptime()),
     lastHealthCheck,
     telegram: { lastOkAt: lastTelegramOk || null, connectedRecently: Boolean(lastTelegramOk && Number.isFinite(Date.parse(lastTelegramOk)) && Date.now() - Date.parse(lastTelegramOk) < 10 * 60 * 1000) },
     queue: {
-      pendingJobs: pendingJobs.length,
+      pendingJobs: metrics.active + metrics.paused,
+      pausedJobs: metrics.paused,
+      reviewJobs: metrics.review + metrics.archived,
+      policyVersion: QUEUE_POLICY_VERSION,
       pendingAlbums: Array.isArray(data.pendingAlbums) ? data.pendingAlbums.length : 0,
-      oldestPendingAgeSeconds: oldestPendingAt ? Math.floor((Date.now() - oldestPendingAt) / 1000) : 0,
-      stale: queueStale,
+      oldestPendingAgeSeconds: metrics.oldestAgeSeconds,
+      stale: metrics.stale,
       albumSendState: (data.pendingPhotoGroups || []).find(item => ['sending', 'uncertain', 'cleanup_failed'].includes(item?.sendState))?.sendState || data.pendingPhotoGroup?.sendState || null
     }
   });
@@ -5170,6 +5170,7 @@ app.get('/api/state', (req, res) => {
       imageHashes: undefined,
       albumSeen: undefined,
       pendingJobs: undefined,
+      pendingJobReviews: undefined,
       pendingQueueRecovery20261223: undefined,
       pendingAlbums: undefined,
       pendingPhotoGroup: undefined,
@@ -5189,14 +5190,12 @@ app.get('/api/state', (req, res) => {
       sharpAvailable: Boolean(sharp),
       pendingJobs: (data.pendingJobs || []).length,
       pendingAlbums: (data.pendingAlbums || []).length,
-      failedJobs: (data.pendingJobs || []).filter(job => job.status === 'failed' || job.stage === 'manual_review' || Number(job.attempts) >= 4).length,
-      oldestPendingAgeSeconds: (() => {
-        const oldest = (data.pendingJobs || []).reduce((value, job) => {
-          const stamp = timestampValue(job.createdAt);
-          return stamp > 0 && (!value || stamp < value) ? stamp : value;
-        }, 0);
-        return oldest ? Math.floor((Date.now() - oldest) / 1000) : 0;
-      })(),
+      failedJobs: pendingQueueMetrics().review,
+      archivedJobs: pendingQueueMetrics().archived,
+      pausedJobs: pendingQueueMetrics().paused,
+      oldestPendingAgeSeconds: pendingQueueMetrics().oldestAgeSeconds,
+      queuePolicyVersion: QUEUE_POLICY_VERSION,
+      queueReviewDetails: (data.pendingJobReviews || []).slice(-5).reverse().map(item => ({ id: item.job?.id || null, reason: item.reason, error: String(item.job?.lastError || '').slice(0, 250), archivedAt: item.archivedAt })),
       uncertainAlbumSend: [...(data.pendingPhotoGroups || []), ...(data.pendingPhotoGroup ? [data.pendingPhotoGroup] : [])].some(item => photoGroupNeedsReview(item, activePhotoGroupFlushIds)),
       lastHealthCheck,
       geminiConfigured: Boolean(GEMINI_API_KEY),
@@ -5373,20 +5372,8 @@ app.post('/api/undo/:id', async (req, res) => {
 });
 
 app.post('/api/retry-pending', (_req, res) => {
-  const jobs = [...(data.pendingJobs || [])];
-  let queued = 0;
-  for (const job of jobs) {
-    if (Array.isArray(job.messages) && job.messages.length && !activeJobIds.has(job.id)) {
-      job.status = 'queued';
-      job.stage = 'queued';
-      job.lastError = null;
-      job.updatedAt = Date.now();
-      enqueueProcessMessages({ api: bot.api }, job.messages, job.id);
-      queued++;
-    }
-  }
-  resumeDeferredJobs();
-  res.json({ ok: true, queued, pendingJobs: (data.pendingJobs || []).length, pendingAlbums: (data.pendingAlbums || []).length });
+  const result = resumeDeferredJobs() || { queued: 0, archived: 0 };
+  res.json({ ok: true, queued: result.queued, archived: result.archived, pendingJobs: (data.pendingJobs || []).length, pendingAlbums: (data.pendingAlbums || []).length });
 });
 
 app.post('/api/album/resolve', (req, res) => {
@@ -5651,6 +5638,13 @@ setInterval(async () => {
   finally { scheduledWorkRunning = false; }
 }, 1000);
 
+// Surveiller la file même si les sondes Telegram ne répondent pas. Le
+// verrou activeJobIds interdit toute exécution parallèle d'une même tâche.
+setInterval(() => {
+  if (shuttingDown) return;
+  try { recoverPendingJobQueue(); } catch (error) { noteError(error); }
+}, 30 * 1000).unref();
+
 // Surveillance périodique : une panne temporaire déclenche une alerte limitée en fréquence.
 setInterval(async () => {
   if (healthCheckRunning || shuttingDown) return;
@@ -5660,13 +5654,12 @@ setInterval(async () => {
     lastTelegramOk = new Date().toISOString();
     lastHealthCheck = lastTelegramOk;
     errorBurst = 0;
-    const oldestPendingAt = (data.pendingJobs || []).reduce((oldest, job) => {
-      const stamp = timestampValue(job.createdAt);
-      return stamp > 0 && (!oldest || stamp < oldest) ? stamp : oldest;
-    }, 0);
-    if (oldestPendingAt && Date.now() - oldestPendingAt > 15 * 60 * 1000 && Date.now() - lastStaleQueueAlertAt > 10 * 60 * 1000) {
+    const metrics = pendingQueueMetrics();
+    if (metrics.stale && Date.now() - lastStaleQueueAlertAt > 10 * 60 * 1000) {
       lastStaleQueueAlertAt = Date.now();
-      await notifyAdmin(`ALERTE FILE BLOQUÉE : une tâche attend depuis ${Math.floor((Date.now() - oldestPendingAt) / 60000)} minutes. Le bot répond à Telegram, mais une publication semble bloquée. Ouvre le tableau de bord et vérifie les tâches en attente avant de relancer.`);
+      await notifyAdmin(`ALERTE FILE BLOQUÉE : ${metrics.active} tâche(s) active(s), sans progression depuis ${Math.floor(metrics.oldestAgeSeconds / 60)} min. Les échecs définitifs sont archivés et ne bloquent pas la reprise. Vérifie les logs du traitement actif.`);
+    } else if (!metrics.stale) {
+      lastStaleQueueAlertAt = 0;
     }
     for (const record of [...(data.pendingPhotoGroups || []), ...(data.pendingPhotoGroup ? [data.pendingPhotoGroup] : [])]) {
       if (photoGroupNeedsReview(record, activePhotoGroupFlushIds)) await notifyUncertainPhotoGroup(record);

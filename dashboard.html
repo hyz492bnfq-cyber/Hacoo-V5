@@ -1548,10 +1548,11 @@ function buildAlerts(){
  const r=rt();
  if(!tgOk())out.push({lvl:'warn',t:'Telegram ne répond plus',p:'Aucune réponse récente de Telegram. Les tâches sont conservées. Si ça dure, vérifie les logs FadeHost.',acts:[{k:'refresh',l:'Actualiser'}]});
  if(r.uncertainAlbumSend)out.push({lvl:'bad',t:'Album à vérifier à la main',p:'L’envoi d’un album est incertain. Ouvre le canal Telegram, regarde ce qui est publié, puis choisis. Le bot ne renverra rien tout seul.',acts:[{k:'albumSent',l:'Tout l’album est publié'},{k:'albumNotSent',l:'Le morceau n’est pas publié',cls:'ghost'}]});
- if(Number(r.failedJobs)>0)out.push({lvl:'bad',t:`${r.failedJobs} tâche(s) bloquée(s)`,p:'Ces tâches ont atteint la limite de tentatives ou attendent une revue manuelle.',acts:[{k:'retry',l:'Relancer la file'}]});
- else if(Number(r.pendingJobs)>0||Number(r.pendingAlbums)>0){
+ if(Number(r.failedJobs)>0)out.push({lvl:'warn',t:`${r.failedJobs} tâche(s) à archiver`,p:'La prochaine reprise isolera ces échecs sans renvoyer les publications.',acts:[{k:'retry',l:'Relancer la file'}]});
+ if(Number(r.archivedJobs)>0){const last=(r.queueReviewDetails||[])[0];out.push({lvl:'info',t:`${r.archivedJobs} tâche(s) archivée(s), hors de la file active`,p:'Originaux conservés. Aucun renvoi automatique.'+(last?.error?' Dernière erreur : '+last.error:''),acts:[]});}
+ if(Number(r.pendingJobs)>0||Number(r.pendingAlbums)>0){
   const old=Number(r.oldestPendingAgeSeconds||0);
-  out.push({lvl:old>900?'warn':'info',t:`${r.pendingJobs||0} tâche(s) en attente${r.pendingAlbums?` · ${r.pendingAlbums} album(s)`:''}`,p:old>900?`La plus ancienne attend depuis ${Math.floor(old/60)} min : elle semble bloquée.`:'Le bot les traite. Relance seulement si ça stagne.',acts:[{k:'retry',l:'Relancer la file'}]});
+  out.push({lvl:old>900?'warn':'info',t:`${r.pendingJobs||0} tâche(s) en attente${r.pendingAlbums?` · ${r.pendingAlbums} album(s)`:''}`,p:old>900?`La plus ancienne attend depuis ${Math.floor(old/60)} min : elle semble bloquée.`:Number(r.pausedJobs)>0?`${r.pausedJobs} tâche(s) en pause : réactive le canal ou le bot pour les traiter.`:'Le bot les traite. Relance seulement si ça stagne.',acts:[{k:'retry',l:'Relancer la file'}]});
  }
  if(S.schedulesStale)out.push({lvl:'warn',t:'Programmation non actualisée',p:'La dernière lecture a échoué. Les résultats conservés peuvent être périmés.',acts:[{k:'refresh',l:'Actualiser'}]});
  const bad=S.scheduleReviews;
@@ -1636,7 +1637,7 @@ const ACTIONS={
  async pause(){await saveSettings({botPaused:true});return 'Bot mis en pause. Les nouvelles publications ne sont plus traitées.';},
  async resume(){const b=botState();await saveSettings(b.enabled?{botPaused:false}:{enabled:true,botPaused:false});return 'Bot relancé : il traite de nouveau les publications.';},
  async toggle(){const b=botState();return b.enabled&&!b.paused?ACTIONS.pause():ACTIONS.resume();},
- async retry(){const r=await post('/api/retry-pending');await loadCore();return `${r.queued} tâche(s) remise(s) en file. Reste : ${r.pendingJobs} tâche(s), ${r.pendingAlbums} album(s).`;}
+ async retry(){const r=await post('/api/retry-pending');await loadCore();return `${r.queued} tâche(s) remise(s) en file, ${r.archived||0} archivée(s). Reste : ${r.pendingJobs} tâche(s), ${r.pendingAlbums} album(s).`;}
 };
 async function execAction(id){
  try{const msg=await ACTIONS[id]();toast(clip(msg.split('\n')[0],110),'ok');}
