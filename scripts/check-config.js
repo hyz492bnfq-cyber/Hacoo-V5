@@ -27,8 +27,8 @@ if (!errors.length) {
   if (lock.name !== pkg.name || lock.version !== pkg.version || lock.lockfileVersion < 3) {
     errors.push('package-lock.json ne correspond pas à package.json ou n’utilise pas le lockfile v3.');
   }
-  if (!String(pkg.engines?.node || '').includes('20.9.0')) {
-    errors.push('Le moteur Node.js minimal doit refléter la compatibilité requise par sharp.');
+  if (!String(pkg.engines?.node || '').includes('20.19.0')) {
+    errors.push('Le moteur Node.js minimal doit permettre le chargement du parseur HTML sécurisé depuis CommonJS (20.19.0).');
   }
   if (!String(pkg.dependencies?.sharp || '').includes('0.35.5')) {
     errors.push('sharp doit rester sur la version corrigée 0.35.5 ou une version compatible plus récente.');
