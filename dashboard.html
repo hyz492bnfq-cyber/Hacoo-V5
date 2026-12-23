@@ -1218,6 +1218,43 @@ const SYNC_RULE_GROUPS=[
  {label:'Nettoyage du texte',items:[['cleanHashtags','Retirer les hashtags'],['cleanLinks','Retirer les liens'],['cleanMentions','Retirer les mentions'],['cleanEmptyLines','Nettoyer les lignes vides'],['cleanEmojis','Retirer les emojis']]},
  {label:'Mise en forme et liens',items:[['textReplacements','Remplacements de texte'],['formatEnabled','Mise en forme automatique'],['formatFooterEnabled','Pied de page'],['hacooLinkReplacementEnabled','Conversion des liens Hacoo']]}
 ];
+const SYNC_INDIVIDUAL_KEYS=['bannedWords','blockedPhrases','blockedDomains','textReplacements'];
+function syncRuleOptions(connection,key){
+ const rules=syncState.availableRules?.[connection.destinationChatId]?.[key]||[];
+ return rules.map(rule=>key==='textReplacements'?{id:rule.find,label:rule.find+' → '+(rule.replace||'∅')+(rule.enabled===false?' (désactivée dans le canal)':'')}:{id:rule,label:rule}).filter(rule=>typeof rule.id==='string');
+}
+function renderSyncRuleOption(c,key,label){
+ const active=(c.rules||[]).includes(key),options=syncRuleOptions(c,key),selection=c.ruleSelections?.[key];
+ const selected=options.filter(option=>active&&(!Array.isArray(selection)||selection.includes(option.id)));
+ const checked=options.length?selected.length>0:active;
+ return '<div data-sync-rule-group="'+key+'"><label class="row" style="gap:6px;align-items:center"><input type="checkbox" data-sync-rule="'+key+'" '+(checked?'checked':'')+'><span class="small">'+esc(label)+'</span></label>'+ (options.length?'<div style="padding-left:22px;display:grid;gap:6px">'+options.map(option=>'<label class="row" style="gap:6px;align-items:center"><input type="checkbox" data-sync-rule-item="'+key+'" data-sync-rule-value="'+esc(JSON.stringify(option.id))+'" '+(selected.includes(option)?'checked':'')+'><span class="small" style="overflow-wrap:anywhere">'+esc(option.label)+'</span></label>').join('')+'</div>':'')+'</div>';
+}
+function readSyncConnections(){
+ return $$('[data-sync-connection]').map(card=>{
+  const previous=syncState.connections.find(c=>c.id===card.dataset.syncConnection);
+  return {id:card.dataset.syncConnection,sourceChatId:$('[data-sync-source]',card).value,destinationChatId:$('[data-sync-destination]',card).value,mode:$('[data-sync-mode]',card).value,enabled:$('[data-sync-enabled]',card).getAttribute('aria-checked')==='true',rules:$$('[data-sync-rule]:checked',card).map(input=>input.dataset.syncRule),ruleSelections:previous?.ruleSelections};
+ });
+}
+function refreshSyncRuleCard(card){
+ let count=0;
+ $$('[data-sync-rule-group]',card).forEach(group=>{
+  const parent=$('[data-sync-rule]',group),items=$$('[data-sync-rule-item]',group);
+  if(items.length){
+   const selected=items.filter(item=>item.checked).length;
+   parent.checked=selected>0;parent.indeterminate=selected>0&&selected<items.length;count+=selected;
+  }else if(parent.checked)count++;
+ });
+ $('[data-sync-rule-summary]',card).textContent='Règles à appliquer à cette destination ('+count+')';
+}
+function refreshSyncAvailableRules(state){
+ const id=String(state?.selectedProfileId||'');
+ if(!id||id==='all'||id!==String(syncState.selectedProfileId)||!syncState.availableRules||!state.rules)return;
+ const next=Object.fromEntries(SYNC_INDIVIDUAL_KEYS.map(key=>[key,state.rules[key]||[]]));
+ if(JSON.stringify(next)===JSON.stringify(syncState.availableRules[id]))return;
+ syncState.connections=readSyncConnections();
+ syncState.availableRules[id]=next;
+ renderChannelSync();
+}
 function channelLabel(id){const chat=(syncState.chats||[]).find(x=>String(x.id)===String(id));return chat?chat.name:String(id||'Canal inconnu');}
 function renderChannelSync(){
  const profiles=syncState.profiles||[];
@@ -1232,8 +1269,8 @@ function renderChannelSync(){
  const destinationChoices=channelSyncProfileId==='all'?sourceChoices:selectedProfile?`<option value="${esc(selectedProfile.id)}">${esc(selectedProfile.name)} · canal de destination</option>`:'';
  const connections=syncState.connections||[];
  $('#s-channel-sync').textContent=connections.filter(c=>c.enabled).length?`${connections.filter(c=>c.enabled).length} active(s)`:'Désactivé';
- $('#syncConnections').innerHTML=connections.length?connections.map(c=>`<article class="manual-card" data-sync-connection="${esc(c.id)}"><div class="row between"><b>${esc(channelLabel(c.sourceChatId||'Source'))} → ${esc(channelLabel(c.destinationChatId||'Destination'))}</b><button class="btn sm danger" data-sync-remove type="button">Supprimer</button></div><div><label class="lb">Canal ou groupe source</label><select data-sync-source><option value="">Choisir…</option>${sourceChoices}</select></div><div><label class="lb">Canal de destination</label><select data-sync-destination><option value="">Choisir…</option>${destinationChoices}</select><p class="tiny muted">${channelSyncProfileId==='all'?'Profil « Tous les canaux » : destination libre.':'Destination verrouillée sur le profil '+esc(selectedProfile?.name||'sélectionné')+'.'}</p></div><div><label class="lb">Mode de publication</label><select data-sync-mode><option value="automatic">Automatique — publier immédiatement</option><option value="manual">Manuel — ajouter à la file de ce canal</option></select></div><div class="set"><div class="tx"><b>Connexion active</b><span>Copie sans mention d’origine.</span></div><button class="sw ${c.enabled?'on':''}" data-sync-enabled role="switch" aria-checked="${Boolean(c.enabled)}" type="button"></button></div><details class="subsec"><summary class="lb">Règles à appliquer à cette destination (${(c.rules||[]).length})</summary><p class="tiny muted">Aucune règle n’est appliquée si tu ne coches rien. Les valeurs des règles viennent des paramètres et listes déjà configurés dans le Dashboard.</p><div class="grid12">${SYNC_RULE_GROUPS.map(group=>`<div class="c12"><b class="small">${group.label}</b><div class="row wrap">${group.items.map(([key,label])=>`<label class="row" style="gap:6px;align-items:center"><input type="checkbox" data-sync-rule="${key}" ${(c.rules||[]).includes(key)?'checked':''}><span class="small">${label}</span></label>`).join('')}</div></div>`).join('')}</div></details></article>`).join(''):'<div class="empty">Aucune connexion pour ce profil. Ajoute une connexion pour commencer.</div>';
- connections.forEach(c=>{const el=$(`[data-sync-connection="${CSS.escape(c.id)}"]`);if(el){$('[data-sync-source]',el).value=c.sourceChatId||'';$('[data-sync-destination]',el).value=c.destinationChatId||'';$('[data-sync-mode]',el).value=c.mode||'automatic';}});
+ $('#syncConnections').innerHTML=connections.length?connections.map(c=>`<article class="manual-card" data-sync-connection="${esc(c.id)}"><div class="row between"><b>${esc(channelLabel(c.sourceChatId||'Source'))} → ${esc(channelLabel(c.destinationChatId||'Destination'))}</b><button class="btn sm danger" data-sync-remove type="button">Supprimer</button></div><div><label class="lb">Canal ou groupe source</label><select data-sync-source><option value="">Choisir…</option>${sourceChoices}</select></div><div><label class="lb">Canal de destination</label><select data-sync-destination><option value="">Choisir…</option>${destinationChoices}</select><p class="tiny muted">${channelSyncProfileId==='all'?'Profil « Tous les canaux » : destination libre.':'Destination verrouillée sur le profil '+esc(selectedProfile?.name||'sélectionné')+'.'}</p></div><div><label class="lb">Mode de publication</label><select data-sync-mode><option value="automatic">Automatique — publier immédiatement</option><option value="manual">Manuel — ajouter à la file de ce canal</option></select></div><div class="set"><div class="tx"><b>Connexion active</b><span>Copie sans mention d’origine.</span></div><button class="sw ${c.enabled?'on':''}" data-sync-enabled role="switch" aria-checked="${Boolean(c.enabled)}" type="button"></button></div><details class="subsec"><summary class="lb" data-sync-rule-summary>Règles à appliquer à cette destination</summary><p class="tiny muted">Aucune règle n’est appliquée si tu ne coches rien. Coche chaque règle du canal de destination. La sélection est propre à cette connexion.</p><div class="grid12">${SYNC_RULE_GROUPS.map(group=>`<div class="c12"><b class="small">${group.label}</b><div class="row wrap">${group.items.map(([key,label])=>renderSyncRuleOption(c,key,label)).join('')}</div></div>`).join('')}</div></details></article>`).join(''):'<div class="empty">Aucune connexion pour ce profil. Ajoute une connexion pour commencer.</div>';
+ connections.forEach(c=>{const el=$(`[data-sync-connection="${CSS.escape(c.id)}"]`);if(el){$('[data-sync-source]',el).value=c.sourceChatId||'';$('[data-sync-destination]',el).value=c.destinationChatId||'';$('[data-sync-mode]',el).value=c.mode||'automatic';refreshSyncRuleCard(el);}});
  $('#addSync').disabled=channelSyncProfileId==='all'&&!profiles.length;
  $('#addSync').textContent=channelSyncProfileId==='all'?'Ajouter une connexion (choisir un profil)':'Ajouter une connexion';
  const latest=syncState.imports?.[0];
@@ -1274,16 +1311,40 @@ $('#addSync').addEventListener('click',()=>{
  if(channelSyncProfileId==='all'){toast('Sélectionne d’abord un profil de destination en haut des paramètres.','bad');return;}
  const profile=(syncState.profiles||[]).find(p=>String(p.id)===String(channelSyncProfileId));
  if(!profile){toast('Profil de destination introuvable. Actualise les canaux.','bad');return;}
+ syncState.connections=readSyncConnections();
  syncState.connections.push({id:'sync-'+Date.now(),enabled:true,sourceChatId:'',destinationChatId:profile.id,mode:'automatic',rules:[]});renderChannelSync();
 });
 $('#syncConnections').addEventListener('click',e=>{
  const card=e.target.closest('[data-sync-connection]');if(!card)return;
- if(e.target.closest('[data-sync-remove]')){syncState.connections=syncState.connections.filter(c=>c.id!==card.dataset.syncConnection);renderChannelSync();return;}
+ if(e.target.closest('[data-sync-remove]')){syncState.connections=readSyncConnections().filter(c=>c.id!==card.dataset.syncConnection);renderChannelSync();return;}
  const b=e.target.closest('[data-sync-enabled]');if(b){const on=b.getAttribute('aria-checked')!=='true';b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));}
+});
+$('#syncConnections').addEventListener('change',e=>{
+ const card=e.target.closest('[data-sync-connection]');if(!card)return;
+ const connection=syncState.connections.find(c=>c.id===card.dataset.syncConnection);if(!connection)return;
+ if(e.target.matches('[data-sync-destination]')){
+  syncState.connections=readSyncConnections();
+  const changed=syncState.connections.find(c=>c.id===card.dataset.syncConnection);
+  changed.rules=changed.rules.filter(key=>!SYNC_INDIVIDUAL_KEYS.includes(key));changed.ruleSelections={};
+  renderChannelSync();return;
+ }
+ const parent=e.target.closest('[data-sync-rule]'),child=e.target.closest('[data-sync-rule-item]');
+ if(!parent&&!child)return;
+ const key=parent?.dataset.syncRule||child.dataset.syncRuleItem;
+ const group=e.target.closest('[data-sync-rule-group]'),items=$$('[data-sync-rule-item]',group);
+ if(SYNC_INDIVIDUAL_KEYS.includes(key)){
+  if(parent)items.forEach(item=>{item.checked=parent.checked;});
+  if(items.length||!parent?.checked){
+   connection.ruleSelections={...connection.ruleSelections,[key]:items.filter(item=>item.checked).map(item=>JSON.parse(item.dataset.syncRuleValue))};
+  }else if(connection.ruleSelections){
+   delete connection.ruleSelections[key];
+  }
+ }
+ refreshSyncRuleCard(card);
 });
 $('#saveSync').addEventListener('click',async e=>busy(e.currentTarget,'Enregistrement…',async()=>{
  try{
-  const connections=$$('[data-sync-connection]').map(card=>({id:card.dataset.syncConnection,sourceChatId:$('[data-sync-source]',card).value,destinationChatId:$('[data-sync-destination]',card).value,mode:$('[data-sync-mode]',card).value,enabled:$('[data-sync-enabled]',card).getAttribute('aria-checked')==='true',rules:$$('[data-sync-rule]:checked',card).map(input=>input.dataset.syncRule)}));
+  const connections=readSyncConnections();
   await api('/api/channel-sync',{method:'PUT',body:JSON.stringify({profileChannelId:channelSyncProfileId,connections})});
   toast('CHANNEL SYNC enregistré pour ce profil.','ok');await loadChannelSync();
  }catch(err){toast(err.message,'bad');}
@@ -1522,7 +1583,7 @@ async function loadCore(manual=false){
  const net=$('#netNotice');
  if(a.status==='rejected'){net.innerHTML=`<span class="ai">${ic('alert')}</span><div class="ab"><div><b>Connexion impossible</b><p>${esc(a.reason.message)}</p></div></div>`;net.classList.remove('hidden');}
  else net.classList.add('hidden');
- renderAll();btn.classList.remove('spin');
+ renderAll();if(a.status==='fulfilled')refreshSyncAvailableRules(a.value);btn.classList.remove('spin');
  if(manual&&a.status==='fulfilled'&&!S.schedulesStale)toast('Données à jour','ok');
 }
 

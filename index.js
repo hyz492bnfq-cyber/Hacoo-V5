@@ -47,7 +47,7 @@ const { photoGroupRecoveryAction, photoGroupSendErrorState, photoGroupNeedsRevie
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
 const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, inspectDestinationPermissions: inspectResenderDestination, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
-const { CHANNEL_SYNC_RULE_KEYS, normalizeChannelSyncRules, buildChannelSyncRuleSettings, toModerationMessage } = require('./lib/channel-sync-rules');
+const { CHANNEL_SYNC_RULE_KEYS, normalizeChannelSyncRules, INDIVIDUAL_RULE_KEYS, normalizeChannelSyncRuleSelections, buildChannelSyncRuleSettings, toModerationMessage } = require('./lib/channel-sync-rules');
 const { mergeProfileConnections } = require('./lib/channel-sync-profiles');
 const { clearUnsentChannelSyncItems } = require('./lib/channel-sync-queue-cleanup');
 
@@ -317,7 +317,7 @@ function normalizeData(saved) {
     id: String(item.id || `sync-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`,
     enabled: Boolean(item.enabled), sourceChatId: String(item.sourceChatId || '').trim().slice(0, 80), destinationChatId: String(item.destinationChatId || '').trim().slice(0, 80),
     mode: ['automatic', 'manual'].includes(item.mode) ? item.mode : 'automatic',
-    rules: normalizeChannelSyncRules(item.rules)
+    rules: normalizeChannelSyncRules(item.rules), ruleSelections: normalizeChannelSyncRuleSelections(item.ruleSelections)
   })).filter(item => /^-?\d+$/u.test(item.sourceChatId) && /^-?\d+$/u.test(item.destinationChatId) && item.sourceChatId !== item.destinationChatId).slice(-50);
   if (!out.channelSyncConnections.length && out.channelSync.sourceChatId && out.channelSync.destinationChatId && out.channelSync.sourceChatId !== out.channelSync.destinationChatId) {
     const legacyRules = normalizeChannelSyncRules(out.channelSync.rules);
@@ -3388,7 +3388,7 @@ function queueChannelSyncPost(connection, messages) {
     deliveryKey, connectionId: String(connection.id || ''), mode: 'manual', status: 'pending',
     sourceChatId: String(connection.sourceChatId), destinationChatId: String(connection.destinationChatId),
     sourceMessageIds: ids, messageCount: ids.length, text: String(ordered.find(message => message.message)?.message || ''),
-    rules: normalizeChannelSyncRules(connection.rules), receivedAt: new Date().toISOString(), lastError: null
+    rules: normalizeChannelSyncRules(connection.rules), ruleSelections: normalizeChannelSyncRuleSelections(connection.ruleSelections), receivedAt: new Date().toISOString(), lastError: null
   };
   data.channelSyncQueue.push(item);
   rememberChannelSyncDelivery(deliveryKey);
@@ -3405,7 +3405,7 @@ async function forwardChannelSyncAutomatically(client, connection, messages) {
     sourceChatId: String(connection.sourceChatId), destinationChatId: String(connection.destinationChatId),
     sourceMessageIds: ordered.map(message => Number(message.id)), messageCount: ordered.length,
     text: String(ordered.find(message => message.message)?.message || ''),
-    rules: normalizeChannelSyncRules(connection.rules), receivedAt: new Date().toISOString()
+    rules: normalizeChannelSyncRules(connection.rules), ruleSelections: normalizeChannelSyncRuleSelections(connection.ruleSelections), receivedAt: new Date().toISOString()
   };
   rememberChannelSyncDelivery(deliveryKey);
   recordChannelSyncHistory(item);
@@ -3446,7 +3446,7 @@ async function publishChannelSyncQueueItem(item) {
     }
     const connection = {
       id: item.connectionId, sourceChatId: item.sourceChatId,
-      destinationChatId: item.destinationChatId, rules: item.rules || []
+      destinationChatId: item.destinationChatId, rules: item.rules || [], ruleSelections: item.ruleSelections
     };
     if (!channelSyncShouldForward(messages, connection)) {
       item.status = 'blocked'; item.lastError = 'Publication bloquée par les règles de la connexion.';
@@ -5025,6 +5025,10 @@ app.get('/api/channel-sync', async (req, res) => {
   res.json({
     profiles, selectedProfileId: profileChannelId,
     connections: channelSyncConnections().filter(inProfile),
+    availableRules: Object.fromEntries(profiles.filter(inProfileProfile => profileChannelId === 'all' || inProfileProfile.id === profileChannelId).map(profile => {
+      const settings = channelProfileSettingsFor(profile.id);
+      return [profile.id, Object.fromEntries(INDIVIDUAL_RULE_KEYS.map(key => [key, settings[key] || []]))];
+    })),
     chats,
     queue: (data.channelSyncQueue || []).filter(inProfile).map(channelSyncSummary),
     imports: (data.channelSyncImports || []).slice(-10).reverse(),
@@ -5054,7 +5058,7 @@ app.put('/api/channel-sync', (req, res) => {
     id: String(item?.id || `sync-${profileChannelId}-${index + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 50) || `sync-${index + 1}`,
     enabled: Boolean(item?.enabled), sourceChatId: String(item?.sourceChatId || '').trim(),
     destinationChatId: String(item?.destinationChatId || '').trim(), mode: String(item?.mode || 'automatic'),
-    rules: normalizeChannelSyncRules(item?.rules)
+    rules: normalizeChannelSyncRules(item?.rules), ruleSelections: normalizeChannelSyncRuleSelections(item?.ruleSelections)
   }));
   if (connections.some(item => !/^-?\d+$/u.test(item.sourceChatId) || !/^-?\d+$/u.test(item.destinationChatId) || item.sourceChatId === item.destinationChatId || !['automatic', 'manual'].includes(item.mode))) return res.status(400).json({ error: 'Chaque connexion doit avoir deux canaux/groupes différents et un mode valide.' });
   if (profileChannelId !== 'all' && connections.some(item => item.destinationChatId !== profileChannelId)) return res.status(400).json({ error: 'La destination doit correspondre au profil de canal sélectionné.' });
