@@ -29,6 +29,7 @@ const hacooAutoAppend = require('./lib/hacoo-auto-append');
 const { transformBoonbuyPublication, transformBoonbuyEntities, isBoonbuyTemplate } = require('./lib/boonbuy-affiliate-links');
 const { remapTelegramEntities, sanitizeTelegramEntities } = require('./lib/telegram-entities');
 const { createSchedule, createSchedules, listSchedules, listScheduleReviews, cancelSchedule, processDueSchedules, recoverSendingSchedules, dismissRequestedScheduleReviews } = require('./lib/publication-scheduler');
+const { createRecurringStore, mediaFromPublication } = require('./lib/recurring-messages');
 const { remember: rememberMemory, list: listMemory } = require('./lib/semantic-memory');
 const { inspectCandidate, stageCandidate } = require('./lib/deployment-manager');
 const { deployCandidate, rollbackDeployment, githubConfig } = require('./lib/fadehost-deployer');
@@ -65,6 +66,7 @@ const CHANNEL_ID = String(process.env.CHANNEL_ID || '');
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD;
 const PORT = Number(process.env.PORT || 3000);
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const recurringStore = createRecurringStore(DATA_FILE + '.recurring.json');
 const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || '').trim();
 const GEMINI_MODEL = String(process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
 // Optional comma-separated model IDs, in priority order. Invalid/unavailable models are skipped automatically.
@@ -4318,6 +4320,54 @@ app.get('/api/v6/overview', (_req, res) => {
   });
 });
 
+// Messages récurrents : contenu explicite de l'administrateur, indépendant
+// des transformations de transfert, avec une tentative journalisée par canal.
+function recurringChannels() {
+  const registry = parseChannelRegistry();
+  return registry.ok ? channelSyncProfiles().map(channel => {
+    const settings = channelProfileSettingsFor(channel.id);
+    return { id: channel.id, name: channel.name, paused: settings.enabled === false || Boolean(settings.botPaused) };
+  }) : [];
+}
+function recurringMediaSources() {
+  const items = [...(data.manualPublications || []), ...(data.manualPublicationHistory || []).slice(-200),
+    ...(data.manualPublicationScheduled || []).slice(-200)];
+  return [...new Map(items.map(item => [String(item.id), item])).values()]
+    .map(item => ({ id: String(item.id), text: String(item.text || ''), media: mediaFromPublication(item) }))
+    .filter(item => item.media.length);
+}
+function recurringMedia(sourceId) {
+  if (sourceId === '' || sourceId == null) return [];
+  const source = recurringMediaSources().find(item => item.id === sourceId);
+  if (!source) throw Object.assign(new Error('Publication média indisponible : actualise la liste.'), { status: 400 });
+  return source.media;
+}
+function recurringApiError(error, res) {
+  const status = [400, 404, 409].includes(error.status) ? error.status : 503;
+  if (status === 503) console.error('Stockage des messages récurrents indisponible :', error.message);
+  res.status(status).json({ error: status === 503 ? 'Stockage des messages récurrents indisponible. Aucun nouvel envoi sans sauvegarde valide.' : error.message });
+}
+app.get('/api/recurring-messages', (_req, res) => {
+  try {
+    res.json({ messages: recurringStore.list(), channels: recurringChannels(), botPaused: Boolean(data.botPaused),
+      mediaSources: recurringMediaSources().map(({ id, text, media }) => ({ id, preview: text.slice(0, 100), count: media.length })) });
+  } catch (error) { recurringApiError(error, res); }
+});
+app.post('/api/recurring-messages', (req, res) => {
+  try {
+    const ids = recurringStore.create(req.body, recurringChannels().map(c => c.id), recurringMedia(req.body?.mediaSourceId));
+    res.status(201).json({ ok: true, ids });
+  } catch (error) { recurringApiError(error, res); }
+});
+app.post('/api/recurring-messages/:id/:action', (req, res) => {
+  try {
+    const action = req.params.action;
+    const media = action === 'edit' && Object.hasOwn(req.body || {}, 'mediaSourceId') ? recurringMedia(req.body.mediaSourceId) : undefined;
+    recurringStore.change(req.params.id, action, req.body, recurringChannels().map(c => c.id), media);
+    res.json({ ok: true });
+  } catch (error) { recurringApiError(error, res); }
+});
+
 app.get('/api/v6/schedules', (_req, res) => {
   res.json({ schedules: listSchedules(__dirname), reviews: listScheduleReviews(__dirname) });
 });
@@ -5621,6 +5671,7 @@ const httpServer = app.listen(PORT, () => {
   } catch (error) {
     console.error('Annulation ponctuelle des vérifications impossible :', error?.message || error);
   }
+  try { recurringStore.recover(); } catch (error) { console.error('Récupération des messages récurrents impossible :', error.message); }
   const uncertainSchedules = recoverSendingSchedules(__dirname);
   const uncertainManualPublications = recoverManualPublications();
   if (uncertainSchedules) appendAudit(__dirname, { type: 'schedule_recovery', message: 'Des publications en cours avant arrêt sont passées en vérification manuelle.', details: { count: uncertainSchedules } });
@@ -5695,6 +5746,27 @@ setInterval(async () => {
   } catch (error) { noteError(error); }
   finally { scheduledWorkRunning = false; }
 }, 1000);
+
+// Worker indépendant : une publication récurrente maximum par cycle.
+let recurringLastStorageError = 0;
+setInterval(async () => {
+  if (shuttingDown || data.botPaused) return;
+  try {
+    const channels = new Map(recurringChannels().map(c => [c.id, c]));
+    await recurringStore.processDue({ bot,
+      paused: () => shuttingDown || Boolean(data.botPaused),
+      channelState: id => !channels.has(id) ? 'unavailable' : channels.get(id).paused ? 'paused' : 'ready',
+      notify: notifyAdmin });
+    recurringLastStorageError = 0;
+  } catch (error) {
+    // Don't trigger a process-wide pause for an unrelated recurring storage
+    // problem; the store itself fails closed and never sends without a journal.
+    if (Date.now() - recurringLastStorageError >= 60000) {
+      recurringLastStorageError = Date.now();
+      console.error('Messages récurrents :', error.message);
+    }
+  }
+}, 1000).unref();
 
 // Surveiller la file même si les sondes Telegram ne répondent pas. Le
 // verrou activeJobIds interdit toute exécution parallèle d'une même tâche.

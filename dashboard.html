@@ -784,6 +784,31 @@ input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
   </section>
 
    <section class="tab" id="tab-publications" aria-label="Publications">
+    <div class="card stack" id="recurringCard">
+      <div class="row between wrap"><div><h3>Messages récurrents</h3><p class="small muted">Envoie automatiquement le même message à intervalles réguliers.</p></div><button class="btn sm" id="refreshRecurring" type="button"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button></div>
+      <form class="stack" id="recurringForm">
+        <h4 id="recurringFormTitle">Nouveau message</h4>
+        <label for="recurringText">Message</label>
+        <textarea id="recurringText" maxlength="4096" rows="4" placeholder="Ton texte et tes liens Telegram…"></textarea>
+        <label for="recurringMedia">Photo, vidéo ou album (facultatif)</label>
+        <select id="recurringMedia"><option value="">Sans média</option></select>
+        <p class="small muted">Choisis un média déjà présent dans tes publications manuelles. Pour un album, 10 photos/vidéos maximum et 1 024 caractères de légende.</p>
+        <fieldset style="border:0;padding:0;min-width:0"><legend>Canaux de destination</legend><div class="stack" id="recurringChannels"><span class="small muted">Chargement…</span></div></fieldset>
+        <div class="row wrap">
+          <div class="stack" style="flex:1;min-width:110px"><label for="recurringFrequency">Tous les</label><input id="recurringFrequency" type="number" min="1" max="525600" step="1" value="6" required></div>
+          <div class="stack" style="flex:1;min-width:110px"><label for="recurringUnit">Unité</label><select id="recurringUnit"><option value="1">Minutes</option><option value="60" selected>Heures</option><option value="1440">Jours</option></select></div>
+        </div>
+        <div class="row wrap">
+          <div class="stack" style="flex:1;min-width:160px"><label for="recurringFirst">Premier envoi (facultatif)</label><input id="recurringFirst" type="datetime-local"></div>
+          <div class="stack" style="flex:1;min-width:160px"><label for="recurringEnd">Fin (facultative)</label><input id="recurringEnd" type="datetime-local"></div>
+        </div>
+        <p class="small muted">Sans date de début, le premier envoi aura lieu après un intervalle. Les créneaux manqués ne sont pas rattrapés en rafale. Les heures sont celles de ton appareil.</p>
+        <label class="row"><input id="recurringActive" type="checkbox" checked> Activer le message</label>
+        <div class="row wrap"><button class="btn primary" id="saveRecurring" type="submit">Créer le message</button><button class="btn" id="cancelRecurringEdit" type="button" hidden>Annuler la modification</button></div>
+      </form>
+      <div id="recurringStatus" role="status" aria-live="polite" class="small muted"></div>
+      <div id="recurringList" class="list cols2"><div class="empty">Chargement…</div></div>
+    </div>
     <div class="card stack">
       <div class="row between"><div><h3>Mode publication manuelle</h3><p class="small muted">Intercepte les nouveaux posts du canal, les sauvegarde puis les retire du canal.</p></div><button class="sw" id="manualModeSwitch" role="switch" aria-checked="false" type="button" aria-label="Mode publication manuelle"></button></div>
       <p class="small muted">Un album Telegram est plusieurs photos ou vidéos envoyées en une seule fois : Hacoo attend la fin de leur arrivée, conserve leur ordre et les place comme une publication unique dans cette file.</p>
@@ -1069,6 +1094,81 @@ async function api(url,options={}){
  return body;
 }
 const post=(url,body={},o={})=>api(url,{method:'POST',body:JSON.stringify(body),...o});
+
+let recurringRows=[],recurringTargets=[],recurringSources=[],recurringEditing=null,recurringLoadId=0,recurringSubmitting=false,recurringBotPaused=false,recurringChannelsLoaded=false;
+const recurringStatusLabels={active:'Actif',paused:'En pause',sending:'Envoi en cours',uncertain:'À vérifier',blocked:'Refusé',finished:'Terminé'};
+const recurringFrequencyLabel=n=>n%1440===0?n/1440+' j':n%60===0?n/60+' h':n+' min';
+function recurringSelectedChannels(){return $$('#recurringChannels input:checked').map(el=>el.value);}
+function renderRecurringFields(selected=recurringSelectedChannels()){
+ const mediaSelect=$('#recurringMedia'),previous=mediaSelect.value;
+ const sourceOptions=recurringSources.map(x=>`<option value="${esc(x.id)}">${esc(x.count+' média(s) · '+(x.preview||'Sans texte'))}</option>`).join('');
+ mediaSelect.innerHTML=(recurringEditing?'<option value="__keep">Conserver les médias actuels</option>':'')+'<option value="">Sans média</option>'+sourceOptions;
+ if([...mediaSelect.options].some(o=>o.value===previous))mediaSelect.value=previous;
+ else mediaSelect.value=recurringEditing?'__keep':'';
+ $('#recurringChannels').innerHTML=recurringTargets.length?recurringTargets.map(c=>`<label class="row wrap"><input type="${recurringEditing?'radio':'checkbox'}" name="recurringTarget" value="${esc(c.id)}" ${selected.includes(c.id)?'checked':''}><span>${esc(c.name)} · ${esc(c.id)}${c.paused?' (en pause)':''}</span></label>`).join(''):'<span class="small muted">Aucun canal configuré.</span>';
+}
+function renderRecurring(){
+ const targets=new Map(recurringTargets.map(c=>[c.id,c]));
+ $('#recurringStatus').textContent=recurringBotPaused?'Bot en pause : aucun message récurrent ne sera envoyé.':recurringRows.length+' message(s) récurrent(s)';
+ $('#recurringList').innerHTML=recurringRows.length?recurringRows.map(r=>{
+  const channel=targets.get(r.targetChannel),status=r.status==='active'&&(!channel||channel.paused||recurringBotPaused)?(!channel?'Canal indisponible':'Canal ou bot en pause'):recurringStatusLabels[r.status]||r.status;
+  const tone=r.status==='active'&&channel&&!channel.paused&&!recurringBotPaused?'ok':['blocked','uncertain'].includes(r.status)?'bad':'warn';
+  const actions=r.status==='sending'?'':`<div class="row wrap">${['active','paused','blocked','finished'].includes(r.status)?`<button class="btn sm" data-recurring-action="edit" data-recurring-id="${esc(r.id)}" type="button">Modifier</button>`:''}${r.status==='active'?`<button class="btn sm" data-recurring-action="pause" data-recurring-id="${esc(r.id)}" type="button">Pause</button>`:['paused','blocked','uncertain'].includes(r.status)?`<button class="btn sm" data-recurring-action="resume" data-recurring-id="${esc(r.id)}" type="button">${r.status==='uncertain'?'Vérifier et reprendre':'Reprendre'}</button>`:''}<button class="btn sm danger" data-recurring-action="delete" data-recurring-id="${esc(r.id)}" type="button">Supprimer</button></div>`;
+  return `<article class="manual-card"><div class="row between wrap"><b>${esc(channel?.name||r.targetChannel)}</b><span class="tag ${tone}">${esc(status)}</span></div><div class="manual-meta"><span>Tous les ${esc(recurringFrequencyLabel(r.intervalMinutes))}</span><span>${nf(r.sentCount||0)} envoi(s)</span><span>${nf(r.mediaCount||0)} média(s)</span></div><div class="manual-text">${esc(r.text||'Sans texte')}</div><div class="small muted">Prochain envoi : ${r.status==='active'?esc(fdate(Math.max(r.nextAt,r.retryAt||0))):'—'} · Dernier : ${esc(fdate(r.lastSentAt))}${r.endAt?' · Fin : '+esc(fdate(r.endAt)):''}</div>${r.lastError?`<div class="small" style="color:var(--danger)">${esc(r.lastError)}</div>`:''}${actions}</article>`;
+ }).join(''):'<div class="empty">Aucun message récurrent créé.</div>';
+}
+async function loadRecurring(){
+ const requestId=++recurringLoadId;
+ try{
+  const result=await api('/api/recurring-messages');
+  if(requestId!==recurringLoadId)return;
+  const selected=recurringSelectedChannels();
+  recurringRows=result.messages||[];recurringTargets=result.channels||[];recurringSources=result.mediaSources||[];recurringBotPaused=Boolean(result.botPaused);
+  renderRecurringFields(!recurringChannelsLoaded&&!recurringEditing&&recurringTargets.length===1?[recurringTargets[0].id]:selected);
+  recurringChannelsLoaded=true;renderRecurring();
+ }catch(error){if(requestId===recurringLoadId)$('#recurringStatus').textContent=error.message;}
+}
+function resetRecurringForm(){
+ recurringEditing=null;$('#recurringForm').reset();$('#recurringFormTitle').textContent='Nouveau message';$('#saveRecurring').textContent='Créer le message';$('#cancelRecurringEdit').hidden=true;
+ renderRecurringFields(recurringTargets.length===1?[recurringTargets[0].id]:[]);$('#recurringMedia').value='';
+}
+function editRecurring(row){
+ recurringEditing=row.id;$('#recurringText').value=row.text;const unit=row.intervalMinutes%1440===0?1440:row.intervalMinutes%60===0?60:1;
+ $('#recurringUnit').value=String(unit);$('#recurringFrequency').value=row.intervalMinutes/unit;
+ $('#recurringFirst').value=row.nextAt>Date.now()+60000?localInput(new Date(row.nextAt)):'';
+ $('#recurringEnd').value=row.endAt?localInput(new Date(row.endAt)):'';
+ $('#recurringActive').checked=row.status==='active';
+ $('#recurringFormTitle').textContent='Modifier le message';$('#saveRecurring').textContent='Enregistrer';$('#cancelRecurringEdit').hidden=false;
+ renderRecurringFields([row.targetChannel]);$('#recurringMedia').value='__keep';$('#recurringFormTitle').scrollIntoView({block:'center',behavior:'smooth'});
+}
+$('#refreshRecurring').addEventListener('click',loadRecurring);
+$('#cancelRecurringEdit').addEventListener('click',resetRecurringForm);
+$('#recurringForm').addEventListener('submit',async e=>{
+ e.preventDefault();if(recurringSubmitting)return;
+ const targets=recurringSelectedChannels(),mediaId=$('#recurringMedia').value,first=$('#recurringFirst').value,end=$('#recurringEnd').value;
+ if(!targets.length){toast('Sélectionne un canal de destination.','bad');return;}
+ const body={text:$('#recurringText').value,intervalMinutes:Number($('#recurringFrequency').value)*Number($('#recurringUnit').value),firstAt:first?new Date(first).toISOString():null,endAt:end?new Date(end).toISOString():null,active:$('#recurringActive').checked,targetChannels:targets,targetChannel:targets[0]};
+ if(mediaId!=='__keep')body.mediaSourceId=mediaId;
+ recurringSubmitting=true;$('#saveRecurring').disabled=true;
+ try{
+  const editing=recurringEditing;
+  await post(editing?'/api/recurring-messages/'+encodeURIComponent(editing)+'/edit':'/api/recurring-messages',body);
+  toast(editing?'Message modifié.':'Message récurrent créé.','ok');resetRecurringForm();await loadRecurring();
+ }catch(error){toast(error.message,'bad');await loadRecurring();}
+ finally{recurringSubmitting=false;$('#saveRecurring').disabled=false;}
+});
+$('#recurringList').addEventListener('click',async e=>{
+ const button=e.target.closest('[data-recurring-action]');if(!button)return;
+ const row=recurringRows.find(r=>r.id===button.dataset.recurringId);if(!row)return;
+ const action=button.dataset.recurringAction;
+ if(action==='edit'){editRecurring(row);return;}
+ if(action==='delete'&&!await confirmSheet('Supprimer ce message récurrent ? Les messages déjà envoyés restent sur Telegram.',{title:'Supprimer',ok:'Supprimer',danger:true}))return;
+ if(action==='resume'&&row.status==='uncertain'&&!await confirmSheet('As-tu vérifié le canal ? La reprise commencera au prochain intervalle, sans renvoyer le créneau incertain.',{title:'Reprendre les envois',ok:'Reprendre'}))return;
+ button.disabled=true;
+ try{await post('/api/recurring-messages/'+encodeURIComponent(row.id)+'/'+action,{confirmUncertain:row.status==='uncertain'&&action==='resume'});if(action==='delete'&&recurringEditing===row.id)resetRecurringForm();toast('Message récurrent mis à jour.','ok');}
+ catch(error){toast(error.message,'bad');}
+ finally{await loadRecurring();button.disabled=false;}
+});
 
 let manualItems=[],manualHistory=[],manualTrash=[],manualScheduled=[],manualEditingId=null,manualRestorePosition=null;
 const manualSelectedIds=new Set();
@@ -2650,12 +2750,12 @@ function showTab(name){
  try{history.replaceState(null,'','#'+name);}catch{}
  window.scrollTo({top:0});
  replayNums($('#tab-'+name));
- if(name==='publications')loadManual();
+ if(name==='publications'){loadManual();loadRecurring();}
  if((name==='affiliate'||name==='forecast')&&!affiliateLoaded)loadAffiliate();
  if(name==='settings'){loadChannelSync();loadGroupModeration();loadHacooAutoAppend();}
 }
 $('#tabbar').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(b)showTab(b.dataset.tab);});
-$('#refreshBtn').addEventListener('click',()=>{loadCore(true);if(S.tab==='affiliate'||S.tab==='forecast')loadAffiliate();});
+$('#refreshBtn').addEventListener('click',()=>{loadCore(true);if(S.tab==='publications')loadRecurring();if(S.tab==='affiliate'||S.tab==='forecast')loadAffiliate();});
 window.addEventListener('resize',()=>{moveInd();});
 if(document.fonts&&document.fonts.ready)document.fonts.ready.then(moveInd);
 
@@ -2683,12 +2783,12 @@ if(document.fonts&&document.fonts.ready)document.fonts.ready.then(moveInd);
 })();
 
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)loadCore();});
-setInterval(()=>{if(!document.hidden&&!$('#backdrop').classList.contains('open'))loadCore();},30000);
+setInterval(()=>{if(!document.hidden&&!$('#backdrop').classList.contains('open')){loadCore();if(S.tab==='publications')loadRecurring();}},30000);
 // Les commandes Hacoo restent en mode manuel. L'actualisation périodique
 // de 5 minutes est activée uniquement par le bouton dédié.
 const first=(location.hash||'').slice(1);
 if(TABS.includes(first)&&first!=='home')showTab(first);else{moveInd();}
-loadCore().then(()=>{if(S.tab==='publications')loadManual();if(S.tab==='settings'){loadChannelSync();loadHacooAutoAppend();}});
+loadCore().then(()=>{if(S.tab==='publications'){loadManual();loadRecurring();}if(S.tab==='settings'){loadChannelSync();loadHacooAutoAppend();}});
 if(S.tab!=='affiliate')loadAffiliate();
 </script>
 </body>

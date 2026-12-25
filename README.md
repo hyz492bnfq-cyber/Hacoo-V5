@@ -27,6 +27,14 @@ Version 6.4.0 construite sur le code V5 fourni et durcie après audit du process
 - **Optimisation éditoriale** : propose une reformulation mais ne publie jamais automatiquement.
 - **Architecture multicanale préparée**; l’activation des canaux secondaires reste désactivée par défaut.
 
+## Messages récurrents
+
+Dans **Publications → Messages récurrents**, saisis un texte (liens Telegram cliquables), choisis un ou plusieurs canaux configurés et un intervalle en minutes, heures ou jours. Le début et la fin sont facultatifs. Sans début explicite, le premier envoi est prévu après un intervalle. Une photo, vidéo ou un album de 2 à 10 médias peut être repris depuis les publications manuelles existantes. Le bot Telegram doit avoir le droit de publier dans chaque destination; les droits du compte personnel Resender ne suffisent pas.
+
+Les règles sont indépendantes par canal, modifiables, mises en pause ou supprimées sans retirer les messages déjà envoyés. Les pauses du bot/canal sont respectées. Le texte explicite n'est pas réécrit par les règles de transfert; les récurrences ne sont pas filtrées comme des doublons de contenu. Après un retard, au plus une occurrence échue est publiée par règle, puis le prochain envoi intervient après l'intervalle. Une limite Telegram 429 est différée; un résultat incertain nécessite une vérification puis une reprise au prochain intervalle, sans réessayer le créneau incertain.
+
+Le journal est persisté dans le fichier privé `DATA_FILE + '.recurring.json'` (par défaut `data.json.recurring.json`). Conserve ce fichier lors des mises à jour FadeHost et sauvegarde-le avec les autres données; il n'est pas inclus dans le coffre-fort des publications. Comme le bot lui-même, le worker est prévu pour une seule instance active. Aucun message récurrent n'est créé automatiquement à l'installation.
+
 ## Variables FadeHost
 
 Obligatoires : `BOT_TOKEN`, `ADMIN_ID`, `CHANNEL_ID`, `DASHBOARD_PASSWORD`.
