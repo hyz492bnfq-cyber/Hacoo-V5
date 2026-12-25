@@ -9,3 +9,6 @@ logs/
 workspace/candidates/
 workspace/provider-cooldowns.json
 workspace/provider-cooldowns.json.*.tmp
+
+data.json.recurring.json
+data.json.recurring.json.*.tmp
