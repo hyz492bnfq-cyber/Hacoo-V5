@@ -3316,8 +3316,16 @@ async function runChannelSyncImport(job) {
   try {
     const connection = channelSyncConnections().find(item => String(item.sourceChatId) === String(job.sourceChatId) && String(item.destinationChatId) === String(job.destinationChatId)) || { rules: [] };
     const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
-    const shouldForward = messages => channelSyncShouldForward(messages, connection);
-    const result = await copyResenderRecent(await activeResenderClient(), job.sourceChatId, job.destinationChatId, job.count, data.channelSyncImportSeen || [], transformText, shouldForward);
+    const route = { ...connection, sourceChatId: job.sourceChatId, destinationChatId: job.destinationChatId };
+    const shouldForward = messages => !channelSyncHasDelivery(channelSyncDeliveryKey(route, messages), route, messages) && channelSyncShouldForward(messages, connection);
+    const result = await copyResenderRecent(await activeResenderClient(), job.sourceChatId, job.destinationChatId, job.count, data.channelSyncImportSeen || [], transformText, shouldForward, async (messages, send) => {
+      const deliveryKey = channelSyncDeliveryKey(route, messages);
+      if (channelSyncHasDelivery(deliveryKey, route, messages)) return false;
+      const item = { id: 'import-' + crypto.randomBytes(8).toString('hex'), deliveryKey, sourceChatId: String(job.sourceChatId), destinationChatId: String(job.destinationChatId), sourceMessageIds: messages.map(m => Number(m.id)), status: 'sending', mode: 'import' };
+      rememberChannelSyncDelivery(deliveryKey); recordChannelSyncHistory(item); saveNow();
+      try { await send(); item.status = 'sent'; } catch (error) { item.status = 'uncertain'; item.lastError = String(error.message || error); throw error; } finally { recordChannelSyncHistory(item); saveNow(); }
+      return true;
+    });
     data.channelSyncImportSeen = [...new Set([...(data.channelSyncImportSeen || []), ...(result.keys || [])])].slice(-10000); job.status = 'completed'; job.completedAt = new Date().toISOString(); job.copied = result.copied; job.publications = result.publications; job.error = null;
   } catch (error) {
     job.status = 'failed'; job.completedAt = new Date().toISOString(); job.error = String(error?.errorMessage || error?.message || error).slice(0, 300);
@@ -3396,7 +3404,9 @@ function channelSyncDeliveryKey(connection, messages) {
   const ids = (messages || []).map(message => Number(message?.id)).filter(id => Number.isSafeInteger(id) && id > 0).sort((a, b) => a - b);
   return ids.length ? `${connection.id || 'connection'}:${String(connection.sourceChatId)}:${ids.join('-')}` : '';
 }
-function channelSyncHasDelivery(key) {
+function channelSyncHasDelivery(key, connection, messages) {
+  const ids = new Set((messages || []).map(m => Number(m.id)));
+  if (connection && [...(data.channelSyncQueue || []), ...(data.channelSyncHistory || [])].some(row => String(row.sourceChatId) === String(connection.sourceChatId) && String(row.destinationChatId) === String(connection.destinationChatId) && (row.sourceMessageIds || []).some(id => ids.has(Number(id))))) return true;
   return Boolean(key && ((data.channelSyncSeen || []).includes(key) ||
     (data.channelSyncQueue || []).some(item => item.deliveryKey === key) ||
     (data.channelSyncHistory || []).some(item => item.deliveryKey === key)));
@@ -3422,7 +3432,7 @@ function queueChannelSyncPost(connection, messages) {
   const ids = ordered.map(message => Number(message.id)).filter(id => Number.isSafeInteger(id) && id > 0);
   if (!ids.length) return false;
   const deliveryKey = channelSyncDeliveryKey(connection, ordered);
-  if (channelSyncHasDelivery(deliveryKey)) return false;
+  if (channelSyncHasDelivery(deliveryKey, connection, ordered)) return false;
   if ((data.channelSyncQueue || []).length >= 500) throw new Error('File CHANNEL SYNC pleine (500 publications). Vide ou publie des éléments avant de continuer.');
   const item = {
     id: `syncq-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
@@ -3439,7 +3449,7 @@ function queueChannelSyncPost(connection, messages) {
 async function forwardChannelSyncAutomatically(client, connection, messages) {
   const ordered = [...(messages || [])].filter(Boolean).sort((a, b) => Number(a.id) - Number(b.id));
   const deliveryKey = channelSyncDeliveryKey(connection, ordered);
-  if (!deliveryKey || channelSyncHasDelivery(deliveryKey)) return 'duplicate';
+  if (!deliveryKey || channelSyncHasDelivery(deliveryKey, connection, ordered)) return 'duplicate';
   const item = {
     id: `syncauto-${Date.now()}-${crypto.randomBytes(5).toString('hex')}`,
     deliveryKey, connectionId: String(connection.id || ''), mode: 'automatic', status: 'sending',
