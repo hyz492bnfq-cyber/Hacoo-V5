@@ -49,6 +49,7 @@ const { photoGroupRecoveryAction, photoGroupSendErrorState, photoGroupNeedsRevie
 const { splitPublicationBatches } = require('./lib/publication-batch');
 const { hashDistance, colorSimilarity, strongVisualDuplicateEvidence } = require('./lib/duplicate-visual');
 const { Api: ResenderApi, CustomFile: ResenderCustomFile, createClient: createResenderClient, listChats: listResenderChats, inspectDestinationPermissions: inspectResenderDestination, copyRecent: copyResenderRecent, republish: republishResender, watchConnections: watchResenderConnections } = require('./lib/channel-sync-resender');
+const { moderationReason, textModerationReason, assertPublicationTextAllowed, PublicationRuleError, stripHashtags, plannedPublicationReason } = require('./lib/publication-moderation');
 const { CHANNEL_SYNC_RULE_KEYS, normalizeChannelSyncRules, INDIVIDUAL_RULE_KEYS, normalizeChannelSyncRuleSelections, buildChannelSyncRuleSettings, toModerationMessage } = require('./lib/channel-sync-rules');
 const { mergeProfileConnections } = require('./lib/channel-sync-profiles');
 const { clearUnsentChannelSyncItems } = require('./lib/channel-sync-queue-cleanup');
@@ -639,10 +640,6 @@ function hasConflictingProductCategories(a = '', b = '') {
   return true;
 }
 
-function escRe(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function msgText(message) {
   return message.text || message.caption || '';
 }
@@ -688,125 +685,11 @@ function addDuplicate(entry) {
   saveData();
 }
 
-function escapedDomain(domain) {
-  return escRe(
-    String(domain)
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/^www\./, '')
-      .split('/')[0]
-  );
-}
-
-function domainMatch(text, domain) {
-  const domainPattern = escapedDomain(domain);
-
-  if (!domainPattern) return false;
-
-  return new RegExp(
-    `(^|[^\\p{L}\\p{N}.-])(?:www\\.)?${domainPattern}(?=$|[^\\p{L}\\p{N}.-])`,
-    'iu'
-  ).test(text);
-}
-
-function isAllowedDomain(text, settings = data) {
-  return (settings.allowedDomains || []).some(domain => domainMatch(text, domain));
-}
-
-function moderationReason(message, settings = data) {
-  const text = msgText(message);
-  const lower = text.toLowerCase();
-  const type = msgMediaType(message);
-
-  if (settings.blockForwarded && message.forward_origin) {
-    return 'Message transféré';
-  }
-
-  if (type === 'text' && !settings.allowText) {
-    return 'Messages texte désactivés';
-  }
-
-  if (type === 'photo' && !settings.allowPhotos) {
-    return 'Photos désactivées';
-  }
-
-  if (
-    ['video', 'animation'].includes(type) &&
-    !settings.allowVideos
-  ) {
-    return 'Vidéos désactivées';
-  }
-
-  if (type === 'document' && !settings.allowDocuments) {
-    return 'Documents désactivés';
-  }
-
-  if (
-    settings.hashtags &&
-    /(^|\s)#[\p{L}\p{N}_]+/u.test(text)
-  ) {
-    return 'Hashtag interdit';
-  }
-
-  if (
-    settings.dashLines &&
-    text.split('\n').some(line => /^\s*-\s+/.test(line))
-  ) {
-    return 'Ligne commençant par un tiret';
-  }
-
-  if (
-    settings.blockLinks &&
-    /(?:https?:\/\/|www\.|t\.me\/|telegram\.me\/)/iu.test(text) &&
-    !isAllowedDomain(text, settings)
-  ) {
-    return 'Lien interdit';
-  }
-
-  if (
-    settings.blockMentions &&
-    /@[A-Za-z0-9_]{4,}/.test(text)
-  ) {
-    return 'Mention interdite';
-  }
-
-  for (const domain of settings.blockedDomains) {
-    if (
-      domainMatch(lower, domain) &&
-      !isAllowedDomain(text, settings)
-    ) {
-      return `Domaine interdit : ${domain}`;
-    }
-  }
-
-  const normalizedText = ` ${norm(text)} `;
-
-  for (const phrase of [
-    ...settings.bannedWords,
-    ...settings.blockedPhrases
-  ]) {
-    const normalizedPhrase = norm(phrase);
-
-    if (
-      normalizedPhrase &&
-      normalizedText.includes(` ${normalizedPhrase} `)
-    ) {
-      return `Expression interdite : ${phrase}`;
-    }
-  }
-
-  return null;
-}
-
 function cleanText(text, settings = data) {
   let output = String(text || '');
 
   if (settings.cleanHashtags) {
-    output = output.replace(
-      /(^|\s)#[\p{L}\p{N}_]+/gu,
-      '$1'
-    );
+    output = stripHashtags(output);
   }
 
   if (settings.cleanLinks) {
@@ -904,6 +787,9 @@ function channelSyncRuleSettings(connection) {
 function channelSyncFilterReason(messages, connection) {
   const settings = channelSyncRuleSettings(connection);
   return messages.map(message => moderationReason(toModerationMessage(message), settings)).find(Boolean) || null;
+}
+function validateChannelSyncPayload(connection) {
+  return payload => assertPublicationTextAllowed(payload, channelSyncRuleSettings(connection));
 }
 function channelSyncShouldForward(messages, connection) {
   return !channelSyncFilterReason(messages, connection);
@@ -1696,9 +1582,10 @@ function rememberId(set, id) {
   if (set.size > 5000) set.delete(set.values().next().value);
 }
 
-function rememberOwnMessageId(id) {
-  rememberId(ownMessageIds, id);
-  if (!data.ownMessageIds.includes(id)) data.ownMessageIds.push(id);
+function rememberOwnMessageId(id, chatId = CHANNEL_ID) {
+  const key = processedMessageKey({ chat: { id: chatId }, message_id: id });
+  rememberId(ownMessageIds, key);
+  if (!data.ownMessageIds.includes(key)) data.ownMessageIds.push(key);
   data.ownMessageIds = data.ownMessageIds.slice(-10000);
   saveNow();
 }
@@ -1755,7 +1642,7 @@ function markJobCompleted(job) {
 }
 
 function restoreOwnMessageIds() {
-  for (const id of data.ownMessageIds || []) rememberId(ownMessageIds, id);
+  for (const id of data.ownMessageIds || []) rememberId(ownMessageIds, typeof id === 'number' ? processedMessageKey({ chat: { id: CHANNEL_ID }, message_id: id }) : id);
 }
 
 async function deleteMessageGroup(ctx, messages, reason, settings = data) {
@@ -1769,13 +1656,13 @@ async function deleteMessageGroup(ctx, messages, reason, settings = data) {
   for (const message of messages) {
     try {
       await ctx.api.deleteMessage(message.chat.id, message.message_id);
-      rememberId(removedIds, message.message_id);
+      rememberId(removedIds, processedMessageKey(message));
       deleted++;
     } catch (error) {
       const description = String(error?.description || error?.message || error).slice(0, 300);
       // Telegram's "message to delete not found" is an idempotent final state.
       if (isTelegramMessageAlreadyGone(error)) {
-        rememberId(removedIds, message.message_id);
+        rememberId(removedIds, processedMessageKey(message));
         continue;
       }
       failed++;
@@ -2043,6 +1930,8 @@ async function processMessages(ctx, messages, options = {}) {
       const result = await hacooPromoLinks.replaceHacooLinks(original, { cache: promoLinkCache });
       promoLinkErrors.push(...result.errors);
       if (!result.changed) continue;
+      const finalReason = textModerationReason({ text: result.text }, settings);
+      if (finalReason) { console.warn('Conversion ignorée : ' + finalReason); continue; }
       try {
         if (message.text !== undefined) {
           await ctx.api.editMessageText(message.chat.id, message.message_id, result.text);
@@ -2083,6 +1972,11 @@ async function processMessages(ctx, messages, options = {}) {
       const messageSettings = channelProfileSettingsFor(message.chat?.id);
       const changed = transformPublicationText(original, message.caption !== undefined ? 1024 : 4096, originalEntities, { ...settings, ...messageSettings });
       const changedEntities = publicationEntities(changed, originalEntities, messageSettings, original);
+      const finalReason = textModerationReason({ text: changed, entities: changedEntities }, messageSettings);
+      if (finalReason) {
+        console.warn('Transformation ignorée : ' + finalReason);
+        continue;
+      }
       const entitiesChanged = JSON.stringify(changedEntities) !== JSON.stringify(originalEntities);
 
       if (changed !== original || entitiesChanged) {
@@ -2402,7 +2296,7 @@ async function regroupPhotos(group) {
   const { ctx } = group;
 
   const sourceMessages = [group.anchor, ...(group.photos || [])]
-    .filter(message => message && !removedIds.has(message.message_id))
+    .filter(message => message && !removedIds.has(processedMessageKey(message)))
     .sort((a, b) => a.message_id - b.message_id);
   const items = sourceMessages.filter(message => Boolean(message.photo?.length));
 
@@ -2421,7 +2315,7 @@ async function regroupPhotos(group) {
     sourceMessages.map(message => msgText(message).trim()).filter(Boolean).join('\n')
   );
 
-  const captionSettings = channelFormatSettingsFor(captionMessage.chat?.id);
+  const captionSettings = channelProfileSettingsFor(captionMessage.chat?.id);
   const allSourceEntities = sourceMessages.flatMap(message => remapTelegramEntities(
      msgText(message), caption, message.caption_entities || message.entities || []
    ));
@@ -2434,6 +2328,15 @@ async function regroupPhotos(group) {
   const entities = isBoonbuyTemplate(caption)
     ? publicationEntities(finalCaption, allSourceEntities, captionSettings, caption)
     : publicationEntities(finalCaption, remappedEntities, captionSettings, finalCaption);
+
+  const finalReason = textModerationReason({ text: finalCaption, entities }, channelProfileSettingsFor(anchor.chat?.id));
+  if (finalReason && !['sent', 'cleanup_failed'].includes(group.sendState)) {
+    if (group.nextChunkIndex) throw new PublicationRuleError(finalReason);
+    // Keep originals when only the merged/transformed caption is prohibited.
+    clearPersistedPhotoGroup(group);
+    console.warn('Regroupement ignoré : ' + finalReason);
+    return;
+  }
 
   const media = items.map(message => ({
     type: 'photo',
@@ -2528,11 +2431,11 @@ async function regroupPhotos(group) {
   for (const message of sourceMessages) {
     try {
       await ctx.api.deleteMessage(message.chat.id, message.message_id);
-      rememberId(removedIds, message.message_id);
+      rememberId(removedIds, processedMessageKey(message));
     } catch (error) {
       if (isTelegramMessageAlreadyGone(error)) {
         // Après un crash pendant le nettoyage, une source déjà absente est un succès idempotent.
-        rememberId(removedIds, message.message_id);
+        rememberId(removedIds, processedMessageKey(message));
         continue;
       }
       failed++;
@@ -2951,11 +2854,11 @@ async function captureManualPublication(ctx, messages) {
     for (const message of ordered) {
       try {
         await ctx.api.deleteMessage(message.chat.id, message.message_id);
-        rememberId(removedIds, message.message_id);
+        rememberId(removedIds, processedMessageKey(message));
       } catch (error) {
         const description = String(error?.description || error?.message || error).slice(0, 300);
         if (/message to delete not found|message_id_invalid|message not found/i.test(description)) {
-          rememberId(removedIds, message.message_id);
+          rememberId(removedIds, processedMessageKey(message));
         } else failed.push(description);
       }
     }
@@ -2986,7 +2889,7 @@ async function interceptManualPublication(ctx, messages) {
   // nettoyages, remplacements et formatage.
   const outcome = await processMessages(ctx, ordered);
   if (outcome === 'deferred') return { queued: false, reason: 'deferred' };
-  if (interceptedMessagesWereRemoved(ordered, removedIds)) {
+  if (interceptedMessagesWereRemoved(ordered, removedIds, processedMessageKey)) {
     return { queued: false, reason: 'duplicate_or_moderation' };
   }
   await captureManualPublication(ctx, ordered);
@@ -3033,6 +2936,7 @@ async function publishManualPublication(item) {
     const captionEntities = publicationEntities(item.text || '', captionSource?.caption_entities || captionSource?.entities || [], publicationSettings, msgText(captionSource || {}));
     if (supportsTelegramMediaGroup(messages) || (contextMedia && contextMedia.length >= 2)) {
       const albumMessages = contextMedia || messages;
+      if (publicationSettings.blockForwarded && albumMessages.some(message => moderationReason({ ...message, text: '', caption: '', entities: [], caption_entities: [] }, { blockForwarded: true }))) throw new PublicationRuleError('Message transféré');
       const captions = manualAlbumCaptions(albumMessages, {
         text: item.text || '',
         edited: Boolean(item.edited),
@@ -3053,14 +2957,25 @@ async function publishManualPublication(item) {
         }
         return entry;
       });
+      for (const entry of media) {
+        const reason = moderationReason({ [entry.type]: true, caption: entry.caption, caption_entities: entry.caption_entities }, publicationSettings);
+        if (reason) throw new PublicationRuleError(reason);
+      }
       for (let offset = 0; offset < media.length; offset += 10) {
         const result = await bot.api.sendMediaGroup(destinationChatId, media.slice(offset, offset + 10));
         for (const sent of result || []) if (sent?.message_id) {
-          sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id);
+          sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id, destinationChatId);
         }
       }
     } else {
       const sendMessages = contextMedia || messages;
+      for (let index = 0; index < sendMessages.length; index++) {
+        const m = sendMessages[index];
+        const caption = index === 0 ? (item.text || '') : (m.caption || '');
+        const entities = index === 0 ? publicationEntities(caption, m.caption_entities || m.entities || [], publicationSettings, msgText(m)) : sanitizeTelegramEntities(caption, m.caption_entities);
+        const reason = moderationReason({ ...m, text: undefined, entities: undefined, caption, caption_entities: entities }, publicationSettings);
+        if (reason) throw new PublicationRuleError(reason);
+      }
       for (let index = 0; index < sendMessages.length; index++) {
         const m = sendMessages[index];
         const caption = index === 0 ? (item.text || '') : (m.caption || '');
@@ -3074,7 +2989,7 @@ async function publishManualPublication(item) {
         else if (m.voice) sent = await bot.api.sendVoice(destinationChatId, m.voice.file_id, { caption: caption || undefined, caption_entities: captionEntitiesForSend });
         else if (m.sticker) sent = await bot.api.sendSticker(destinationChatId, m.sticker.file_id);
         else if (index === 0) sent = await bot.api.sendMessage(destinationChatId, item.text || '', { entities: publicationEntities(item.text || '', m.entities || [], publicationSettings, msgText(m)), link_preview_options: { is_disabled: false } });
-        if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id); }
+        if (sent?.message_id) { sentIds.push(sent.message_id); rememberOwnMessageId(sent.message_id, destinationChatId); }
       }
     }
     item.status = 'published';
@@ -3088,7 +3003,7 @@ async function publishManualPublication(item) {
     saveNow();
     return item;
   } catch (error) {
-    const code = Number(error?.error_code || error?.status || 0);
+    const code = Number(error?.error_code || error?.status || error?.code || 0);
     const description = String(error?.description || error?.message || error).slice(0, 400);
     // Un échec réseau/serveur peut arriver après acceptation par Telegram :
     // interdire un renvoi aveugle pour éviter une double publication.
@@ -3314,7 +3229,7 @@ async function runChannelSyncImport(job) {
   if (!job || job.status !== 'queued') return;
   job.status = 'running'; job.startedAt = new Date().toISOString(); saveNow();
   try {
-    const connection = channelSyncConnections().find(item => String(item.sourceChatId) === String(job.sourceChatId) && String(item.destinationChatId) === String(job.destinationChatId)) || { rules: [] };
+    const connection = channelSyncConnections().find(item => String(item.sourceChatId) === String(job.sourceChatId) && String(item.destinationChatId) === String(job.destinationChatId)) || { destinationChatId: job.destinationChatId, rules: CHANNEL_SYNC_RULE_KEYS.filter(key => ['blockForwarded', 'allowText', 'allowPhotos', 'allowVideos', 'allowDocuments', 'hashtags', 'dashLines', 'blockLinks', 'blockMentions', 'bannedWords', 'blockedPhrases', 'blockedDomains'].includes(key)) };
     const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
     const route = { ...connection, sourceChatId: job.sourceChatId, destinationChatId: job.destinationChatId };
     const shouldForward = messages => !channelSyncHasDelivery(channelSyncDeliveryKey(route, messages), route, messages) && channelSyncShouldForward(messages, connection);
@@ -3323,9 +3238,9 @@ async function runChannelSyncImport(job) {
       if (channelSyncHasDelivery(deliveryKey, route, messages)) return false;
       const item = { id: 'import-' + crypto.randomBytes(8).toString('hex'), deliveryKey, sourceChatId: String(job.sourceChatId), destinationChatId: String(job.destinationChatId), sourceMessageIds: messages.map(m => Number(m.id)), status: 'sending', mode: 'import' };
       rememberChannelSyncDelivery(deliveryKey); recordChannelSyncHistory(item); saveNow();
-      try { await send(); item.status = 'sent'; } catch (error) { item.status = 'uncertain'; item.lastError = String(error.message || error); throw error; } finally { recordChannelSyncHistory(item); saveNow(); }
+      try { await send(); item.status = 'sent'; } catch (error) { item.lastError = String(error.message || error); if (error instanceof PublicationRuleError) { item.status = 'filtered'; return false; } item.status = 'uncertain'; throw error; } finally { recordChannelSyncHistory(item); saveNow(); }
       return true;
-    });
+    }, validateChannelSyncPayload(connection));
     data.channelSyncImportSeen = [...new Set([...(data.channelSyncImportSeen || []), ...(result.keys || [])])].slice(-10000); job.status = 'completed'; job.completedAt = new Date().toISOString(); job.copied = result.copied; job.publications = result.publications; job.error = null;
   } catch (error) {
     job.status = 'failed'; job.completedAt = new Date().toISOString(); job.error = String(error?.errorMessage || error?.message || error).slice(0, 300);
@@ -3357,6 +3272,11 @@ async function applyHacooAutoAppend(ctx, message) {
     return;
   }
   try {
+    const settings = channelProfileSettingsFor(chatId);
+    if (settings.enabled) {
+      const reason = textModerationReason({ text: result.text, entities: result.entities || message.entities || message.caption_entities }, settings);
+      if (reason) { recordHacooAutoAppendEvent(message, 'blocked', reason); return; }
+    }
     await hacooAutoAppend.editOriginalMessage(ctx.api, message, result);
     if (result.field === 'caption') message.caption = result.text;
     else message.text = result.text;
@@ -3468,10 +3388,14 @@ async function forwardChannelSyncAutomatically(client, connection, messages) {
       item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item); saveNow(); return 'filtered';
     }
     const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
-    await republishResender(client, connection.destinationChatId, ordered, transformText);
+    await republishResender(client, connection.destinationChatId, ordered, transformText, validateChannelSyncPayload(connection));
     item.status = 'sent'; item.sentAt = new Date().toISOString(); item.lastError = null;
     recordChannelSyncHistory(item); saveNow();
   } catch (error) {
+    if (error instanceof PublicationRuleError) {
+      item.status = 'filtered'; item.lastError = error.message; item.sentAt = new Date().toISOString();
+      recordChannelSyncHistory(item); saveNow(); return 'filtered';
+    }
     item.status = channelSyncDefiniteFailure(error) ? 'failed' : 'uncertain';
     item.lastError = String(error?.errorMessage || error?.description || error?.message || error).slice(0, 400);
     item.sentAt = new Date().toISOString(); recordChannelSyncHistory(item);
@@ -3496,25 +3420,21 @@ async function publishChannelSyncQueueItem(item) {
     if (messages.length !== ids.length || ids.some(id => !messages.some(message => Number(message.id) === id))) {
       throw new Error('Un ou plusieurs messages sources ne sont plus accessibles. La publication reste dans la file.');
     }
-    const connection = {
-      id: item.connectionId, sourceChatId: item.sourceChatId,
-      destinationChatId: item.destinationChatId, rules: item.rules || [], ruleSelections: item.ruleSelections
-    };
-    if (!channelSyncShouldForward(messages, connection)) {
-      item.status = 'blocked'; item.lastError = 'Publication bloquée par les règles de la connexion.';
-      item.completedAt = new Date().toISOString(); recordChannelSyncHistory(item);
-      data.channelSyncQueue = (data.channelSyncQueue || []).filter(row => row.id !== item.id);
-      saveNow();
-      throw new Error(item.lastError);
-    }
+    const connection = channelSyncConnections().find(row =>
+      String(row.id) === String(item.connectionId) &&
+      String(row.sourceChatId) === String(item.sourceChatId) &&
+      String(row.destinationChatId) === String(item.destinationChatId));
+    if (!connection) throw new PublicationRuleError('La connexion d’origine est introuvable ou a changé de destination.');
     if (item.edited && messages[0]) {
       const captionSource = messages.find(message => message.message) || messages[0];
       const nextText = String(item.text || '');
       captionSource.entities = remapTelegramEntities(captionSource.message || '', nextText, captionSource.entities || []);
       captionSource.message = nextText;
     }
+    const editedReason = channelSyncFilterReason(messages, connection);
+    if (editedReason) throw new PublicationRuleError(editedReason);
     const transformText = (text, maxLength, entities) => transformChannelSyncText(text, maxLength, entities, connection);
-    await republishResender(client, item.destinationChatId, messages, transformText);
+    await republishResender(client, item.destinationChatId, messages, transformText, validateChannelSyncPayload(connection));
     item.status = 'sent'; item.sentAt = new Date().toISOString(); item.lastError = null;
     recordChannelSyncHistory(item);
     data.channelSyncQueue = (data.channelSyncQueue || []).filter(row => row.id !== item.id);
@@ -3550,7 +3470,7 @@ function queueChannelPost(ctx) {
   if (!activeChannelIds.includes(String(message.chat.id))) return;
   const channelSettings = channelProfileSettingsFor(message.chat.id);
   if (!channelSettings.enabled) return;
-  if (ownMessageIds.has(message.message_id) || (data.ownMessageIds || []).includes(message.message_id)) return;
+  if (ownMessageIds.has(processedMessageKey(message)) || (data.ownMessageIds || []).includes(processedMessageKey(message))) return;
   if (isMessageProcessed(message)) return;
 
   const telegramGroupId = message.media_group_id;
@@ -3706,7 +3626,36 @@ bot.command('history', async ctx => {
 
 bot.on('channel_post', async ctx => { await applyHacooAutoAppend(ctx, ctx.channelPost); queueChannelPost(ctx); });
 bot.on('edited_message', async ctx => { await applyHacooAutoAppend(ctx, ctx.editedMessage); });
-bot.on('edited_channel_post', async ctx => { await applyHacooAutoAppend(ctx, ctx.editedChannelPost); observeEditedChannelPost(ctx); });
+bot.on('edited_channel_post', async ctx => {
+  const edited = ctx.editedChannelPost;
+  if (!edited) return;
+  await applyHacooAutoAppend(ctx, edited);
+  const channelId = String(edited.chat.id);
+  if (parseChannelRegistry().channels.some(channel => String(channel.id) === channelId)) {
+    const settings = channelProfileSettingsFor(channelId);
+    if (settings.enabled && !settings.botPaused && !data.botPaused) {
+      const queuedJob = data.pendingJobs.find(job => job.status !== 'processing' && (job.messages || []).some(m => processedMessageKey(m) === processedMessageKey(edited)));
+      if (queuedJob) {
+        queuedJob.messages = queuedJob.messages.map(m => processedMessageKey(m) === processedMessageKey(edited) ? clone(edited) : m);
+        saveNow();
+      }
+      const reason = moderationReason(edited, settings);
+      if (reason) {
+        try {
+          const pending = edited.media_group_id && pendingAlbums.get(channelId + ':' + edited.media_group_id);
+          if (pending) {
+            const index = pending.messages.findIndex(m => m.message_id === edited.message_id);
+            if (index >= 0) pending.messages[index] = edited;
+            else pending.messages.push(edited);
+            persistPendingAlbum(pending);
+          } else await deleteMessageGroup(ctx, [edited], reason, settings);
+        } catch (error) { noteError(error, channelId); }
+        return;
+      }
+    }
+  }
+  observeEditedChannelPost(ctx);
+});
 bot.on('message', async (ctx, next) => {
   const message = ctx.message;
   if (!message) return;
@@ -4980,11 +4929,11 @@ app.post('/api/manual-publications/:id/retry-delete', async (req, res) => {
   for (const message of item.messages || []) {
     try {
       await bot.api.deleteMessage(message.chat.id, message.message_id);
-      rememberId(removedIds, message.message_id);
+      rememberId(removedIds, processedMessageKey(message));
     } catch (error) {
       const description = String(error?.description || error?.message || error);
       if (/message to delete not found|message_id_invalid|message not found/i.test(description)) {
-        rememberId(removedIds, message.message_id);
+        rememberId(removedIds, processedMessageKey(message));
       } else errors.push(description.slice(0, 250));
     }
   }
@@ -5134,6 +5083,10 @@ app.get('/api/channel-sync', async (req, res) => {
     availableRules: Object.fromEntries(profiles.filter(inProfileProfile => profileChannelId === 'all' || inProfileProfile.id === profileChannelId).map(profile => {
       const settings = channelProfileSettingsFor(profile.id);
       return [profile.id, Object.fromEntries(INDIVIDUAL_RULE_KEYS.map(key => [key, settings[key] || []]))];
+    })),
+    availableRuleStates: Object.fromEntries(profiles.filter(profile => profileChannelId === 'all' || profile.id === profileChannelId).map(profile => {
+      const settings = channelProfileSettingsFor(profile.id);
+      return [profile.id, Object.fromEntries(CHANNEL_SYNC_RULE_KEYS.filter(key => typeof settings[key] === 'boolean').map(key => [key, settings[key]]))];
     })),
     chats,
     queue: (data.channelSyncQueue || []).filter(inProfile).map(channelSyncSummary),
@@ -5743,7 +5696,7 @@ setInterval(async () => {
     // La file programmée est indépendante de l'activation du filtrage automatique.
     // Seule la pause explicite du bot (notamment après une purge) suspend les envois.
     if (!data.botPaused) {
-      const scheduleResult = await processDueSchedules({ rootDir: __dirname, bot, data, allowedChannels, notifyAdmin });
+      const scheduleResult = await processDueSchedules({ rootDir: __dirname, bot, data, allowedChannels, notifyAdmin, settingsForChannel: channelProfileSettingsFor });
       if (scheduleResult.changed) saveNow();
     }
     const reportState = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'workspace', 'daily-report-state.json'), 'utf8')); } catch { return {}; } })();
@@ -5766,6 +5719,7 @@ setInterval(async () => {
     await recurringStore.processDue({ bot,
       paused: () => shuttingDown || Boolean(data.botPaused),
       channelState: id => !channels.has(id) ? 'unavailable' : channels.get(id).paused ? 'paused' : 'ready',
+      validate: row => plannedPublicationReason(row, channelProfileSettingsFor(row.targetChannel)),
       notify: notifyAdmin });
     recurringLastStorageError = 0;
   } catch (error) {
